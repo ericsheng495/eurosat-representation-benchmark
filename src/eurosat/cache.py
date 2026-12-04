@@ -1,4 +1,4 @@
-"""Content-addressed artifacts and atomic checkpoint publication."""
+"""Cache keys, file checksums, writes that never leave a half-written file, and the storage folders."""
 from pathlib import Path
 import hashlib
 import json
@@ -36,7 +36,7 @@ def atomic(path, write):
 
 def write_json(path, value):
     atomic(path, lambda p: p.write_text(json.dumps(value, indent=2, sort_keys=True,
-                                                   allow_nan=False) + '\n'))
+                                                   allow_nan=False) + '\n', encoding='utf-8'))
 
 
 def write_npz(path, **arrays):

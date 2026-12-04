@@ -5,10 +5,7 @@ Embedding: the final normalized class token (384-d). The official model has no c
 """
 import torch
 
-from ..config import DINO_REVISION, MODEL_IDS
-
-CHECKPOINT = MODEL_IDS['dino_vits16']
-EMBEDDING_DIM = 384
+from ..config import DINO_REVISION
 
 
 def backbone(pretrained):

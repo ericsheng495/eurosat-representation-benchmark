@@ -2,7 +2,7 @@
 
 The 16 figures and tables for the final report. The experiment itself is described in [research_info.md](research_info.md).
 
-- All 16 are made automatically from one full run and the fine-tuning records. They are saved to `outputs/<run>/report/`: figures as PNG and PDF, tables as CSV.
+- All 16 are made automatically from one full run and the training records of the two trained baselines. They are saved to `outputs/<run>/report/`: figures as PNG and PDF, tables as CSV.
 - 8 items go in the main text. The other 8 are supplementary.
 - The notebook shows main items by default and supplementary items with `SHOW_DETAILS = True`. T4 is always shown in Section 8.
 - If a run cannot support an item, the item is skipped and the reason is given.
@@ -13,16 +13,16 @@ The 16 figures and tables for the final report. The experiment itself is describ
 |---|---|---|---|---|
 | **Methods** | | | | |
 | F1 | Augmented support views | Image grid | Supp. | What do the augmented images look like? |
-| T2 | Models and fine-tuning | Table | Supp. | How big and costly is each model, and did fine-tuning work? |
+| T2 | Models and training | Table | Supp. | How big and costly is each model, and did the base-class training work? |
 | T4 | Labels used | Table | Supp. | How many labels does each role use? |
 | **Results: models and baselines** (notebook Section 6) | | | | |
 | T1 | Main results | Table | **Main** | Which model and baseline is most accurate at each shot? |
-| T5 | Many-label check | Table | **Main** | Why does fine-tuned score below pretrained? |
+| T5 | Many-label check | Table | **Main** | Is a few-shot gap between baselines lost information, or information that is hard to find? |
 | F2 | Few-shot curves | Line chart | **Main** | Does the model ranking change with more labels? |
 | F3 | Paired model differences | Forest plot | **Main** | Is one model reliably better than another? |
 | F4 | Per-class recall | Heatmap | Supp. | Which classes are hard, and for which model? |
 | F5 | Confusion matrices | Matrix grid | Supp. | Which classes get mixed up? |
-| F11 | Baseline effects | Forest plot | **Main** | What do pretraining and fine-tuning each add? |
+| F11 | Baseline effects | Forest plot | **Main** | What do ImageNet pretraining and satellite training each add? |
 | **Results: augmentation** (notebook Section 7) | | | | |
 | F6 | Augmentation gains | Heatmap | **Main** | Which methods help, for which model, baseline and shot? |
 | F7 | All-augmentation gain by shot | Line chart | Supp. | Does augmentation matter most with the fewest labels? |
@@ -33,7 +33,7 @@ The 16 figures and tables for the final report. The experiment itself is describ
 
 ## How to read them
 
-- Baselines always appear in the order Untrained, Pretrained, Fine-tuned. A figure with baselines has one panel per baseline.
+- Baselines always appear in the order Sat-trained, Pretrained, Fine-tuned. A figure with baselines has one panel per baseline.
 - Each model keeps the same color in every figure.
 - Error bars and brackets are 95% confidence intervals (bootstrap over test episodes).
 - "pp" means percentage points: 70% → 75% is +5 pp.
@@ -47,15 +47,15 @@ The 16 figures and tables for the final report. The experiment itself is describ
 
 ### F1 · Augmented support views
 - **Shows:** one development support image per class (rows). Columns: the original, then one view from each of the 8 methods.
-- **Purpose:** to show that every view stays recognizable, has no black edges, and differs clearly from its original.
+- **Purpose:** to show what each method does to a support image: views stay recognizable, and zoom and quarter-turn views have no filled borders. A flip or rotation of a symmetric image can look the same as the original.
 
-### T2 · Models and fine-tuning
-- **Shows:** one row per model. Type, pretraining, parameters and embedding size. Cost: embedding speed (images per second), classifier fitting time and peak GPU memory. Fine-tuning: chosen learning rate, 6-class val and test accuracy, training time.
-- **Purpose:** context for model differences, and a check that fine-tuning worked.
+### T2 · Models and training
+- **Shows:** one row per model. Type, pretraining, parameters and embedding size. Cost: embedding speed (images per second), classifier fitting time and peak GPU memory. For each trained baseline (sat-trained, fine-tuned): chosen learning rate, 6-class val and test accuracy, training time.
+- **Purpose:** context for model differences, and a check that both trained baselines learned the six base classes.
 - **Read it:** times are wall-clock on one computer (RTX 5060 Ti, 8-core CPU).
 
 ### T4 · Labels used
-- **Shows:** one row per shot budget, plus all shots and fine-tuning. Three columns of labeled images: those that train each classifier (the shot budget), those that only choose settings (development), and those that only score (test).
+- **Shows:** one row per shot budget, plus all shots and the base-class training. Three columns of labeled images: those that train each classifier (the shot budget), those that only choose settings (development), and those that only score (test).
 - **Purpose:** the proposal promises to report development labels apart from the shot budget. A 1-shot classifier trains on 4 labels, but its settings are chosen with many more.
 
 ## Results: models and baselines
@@ -67,14 +67,13 @@ The 16 figures and tables for the final report. The experiment itself is describ
 
 ### T5 · Many-label check
 - **Shows:** the same 12 rows. Next to 10-shot accuracy from T1, three checks on the embeddings, with no augmentation:
-  - accuracy when the classifier trains on all development images (about 750 per class) and is scored on all test images. C is chosen by 5-fold cross-validation inside the development images.
+  - accuracy when the classifier trains on every development image used in the episodes (2,999 of the 3,000) and is scored on all 7,000 test images. C is chosen by 5-fold cross-validation inside the development images.
   - effective dimensions: how many directions the embeddings really use.
-  - the share of variance in the top 5 directions. A six-class head needs exactly five.
-- **Purpose:** T1 shows fine-tuned well below pretrained. T5 shows whether fine-tuning lost the information or only made it hard to find.
+  - the share of variance in the top 5 directions. This describes variance concentration; a six-class head does not constrain the embedding rank to five.
+- **Purpose:** when one baseline is well below another in T1, T5 shows whether its embeddings lost the class information or only made it hard to find with few labels.
 - **Read it:** read the accuracy and the dimensions together.
-  - Fine-tuned embeddings use about 5 directions, against 20–36 for pretrained. Yet with many labels, fine-tuned is about as accurate as pretrained. The information is still there, but 1–10 labels cannot find it.
-  - Untrained embeddings also use very few directions, but stay weak with many labels. Their information is missing.
-  - A separate check confirmed that the fine-tuned weights load correctly.
+  - In the run of 2026-11-20, fine-tuned embeddings used about 5 directions, against 20–36 for pretrained, yet with many labels fine-tuned was about as accurate as pretrained. So some class information stayed usable with more labels; this check does not establish why the few-shot accuracy dropped.
+  - A trained backbone loads only if its training record names its model, baseline and start, and its weights match the checksum in that record.
 
 ### F2 · Few-shot curves
 - **Shows:** accuracy against shots (1, 5, 10), one panel per baseline. One line per model with a 95% CI band, and a chance line.
@@ -94,9 +93,12 @@ The 16 figures and tables for the final report. The experiment itself is describ
 - **Purpose:** to see which classes get mixed up, such as HerbaceousVegetation and Pasture.
 
 ### F11 · Baseline effects
-- **Shows:** two panels. Left: Pretrained − Untrained. Right: Fine-tuned − Pretrained. Rows: model × shot. Mean paired differences in pp.
-- **Purpose:** to measure what each training stage adds. This is the main result of the three-baseline design.
-- **Read it:** the two panels have different scales. T5 explains the right panel.
+- **Shows:** three panels. Rows: model × shot. Mean paired differences in pp.
+  - Fine-tuned − Sat-trained: both trained on the six satellite classes; only fine-tuned started from ImageNet. The effect of ImageNet pretraining.
+  - Fine-tuned − Pretrained: both start from ImageNet; only fine-tuned trained on satellite images. The effect of satellite training.
+  - Pretrained − Sat-trained: ImageNet only against the six satellite classes only.
+- **Purpose:** to measure what each kind of training adds. This is the main result of the three-baseline design.
+- **Read it:** the panels have different scales. T5 helps explain a large negative difference.
 
 ## Results: augmentation
 

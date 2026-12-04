@@ -1,32 +1,29 @@
 """PyTorch dataset of model inputs, with deterministic augmentation views."""
 from torch.utils.data import Dataset
-from .transforms import image_tensor
+
 from ..cache import key
+from .transforms import image_tensor
+
+
+def view_seed(seed, record, policy):
+    """Seed for one image and method. It ignores the model, baseline and batch order, so every backbone gets
+    the same views; the view number then picks the operation or draw within the method."""
+    return int(key([seed, record['pixels_sha256'], policy])[:15], 16)
 
 
 class Images(Dataset):
-    """Model inputs for a list of items.
+    """Model inputs for items (image index, policy, view); augmentation maps each method to its settings."""
 
-    items are (image index, view) for one `policy`, or (image index, policy, view) to mix methods in one pass;
-    mixed items take their settings from `augmentation` (method -> settings).
-    """
-
-    def __init__(self, root, records, items, policy='none', seed=42, params=None, augmentation=None):
-        self.root, self.records, self.items = root, records, items
-        self.policy, self.seed, self.params, self.augmentation = policy, seed, params, augmentation or {}
+    def __init__(self, root, records, items, seed=42, augmentation=None):
+        self.root, self.records, self.items, self.seed = root, records, items, seed
+        self.augmentation = augmentation or {}
 
     def __len__(self):
         return len(self.items)
 
     def __getitem__(self, index):
-        item = self.items[index]
-        if len(item) == 3:
-            image_id, policy, view = item
-            params = self.augmentation.get(policy)
-        else:
-            (image_id, view), policy, params = item, self.policy, self.params
+        image_id, policy, view = self.items[index]
         record = self.records[image_id]
-        # The seed depends on the image and method only (not the model, baseline or batch order);
-        # the view number picks which view, so the views of one image never repeat.
-        seed = int(key([self.seed, record['pixels_sha256'], policy])[:15], 16)
-        return image_tensor(self.root / record['path'], policy, seed, params, view), record['label']
+        tensor = image_tensor(self.root / record['path'], policy, view_seed(self.seed, record, policy),
+                              self.augmentation.get(policy), view)
+        return tensor, record['label']

@@ -39,10 +39,15 @@ class Results:
 
     def __init__(self, path):
         self.path = Path(path)
-        self.meta = json.loads(self.path.read_text())
+        self.meta = json.loads(self.path.read_text(encoding='utf-8'))
         self.storage = storage = self.path.parents[2]  # <storage>/outputs/<run id>/results.json
         self.classes = self.meta['classes']
         self.groups = pd.DataFrame(self.meta['groups'])
+        order = {'baseline': BASELINES, 'model': list(MODEL_IDS)}
+        for column, known in order.items():
+            unknown = sorted(set(self.groups[column]) - set(known))
+            if unknown:  # e.g. 'untrained', the random-weight baseline used before 2026-12-03
+                raise ValueError(f'{self.path}: unknown {column} {unknown}; run the benchmark again with this code')
         self.confusion, rows = {}, []
         for entry in self.meta['groups']:
             with np.load(storage / entry['file']) as saved:
@@ -56,24 +61,28 @@ class Results:
                 row.update({f'recall_{name}': values['recall'][episode, i] for i, name in enumerate(self.classes)})
                 rows.append(row)
         self.episodes = pd.DataFrame(rows)
-        order = {'baseline': BASELINES, 'model': list(MODEL_IDS)}
+        self._summaries = {}
         for column, values in order.items():
             for frame in [self.groups, self.episodes]:
-                frame[column] = pd.Categorical(frame[column], [v for v in values if v in set(frame[column])], ordered=True)
+                present = set(frame[column])
+                frame[column] = pd.Categorical(frame[column], [v for v in values if v in present], ordered=True)
 
     def summary(self, metric='accuracy'):
-        """Mean and 95% CI of a metric per group, in percent."""
+        """Mean and 95% CI per group, computed once per metric for this results snapshot."""
+        if metric in self._summaries:
+            return self._summaries[metric].copy()
         rows = []
         for group, frame in self.episodes.groupby(KEYS, observed=True):
             low, high = bootstrap_ci(frame[metric] * 100)
             rows.append(dict(zip(KEYS, group), mean=frame[metric].mean() * 100, ci_low=low, ci_high=high,
                              episodes=len(frame)))
-        return pd.DataFrame(rows)
+        self._summaries[metric] = pd.DataFrame(rows)
+        return self._summaries[metric].copy()
 
     def paired(self, left, right, metric='accuracy'):
         """Mean paired difference (left - right) in percentage points, per remaining key.
 
-        left and right are dicts that fix some keys, e.g. {'baseline': 'pretrained'} vs {'baseline': 'untrained'}.
+        left and right are dicts that fix some keys, e.g. {'baseline': 'pretrained'} vs {'baseline': 'sat_trained'}.
         """
         varying = [k for k in KEYS if k not in left]
         a = self._select(left).set_index(varying + ['episode'])[metric]
@@ -102,7 +111,8 @@ class Results:
         rows = []
         for (baseline, shots), values in difference.groupby(level=['baseline', 'shots'], observed=True):
             low, high = bootstrap_ci(values)
-            rows.append({'baseline': baseline, 'shots': shots, 'difference': values.mean(), 'ci_low': low, 'ci_high': high})
+            rows.append({'baseline': baseline, 'shots': shots, 'difference': values.mean(),
+                         'ci_low': low, 'ci_high': high})
         return pd.DataFrame(rows)
 
     def _select(self, fixed):
@@ -110,7 +120,3 @@ class Results:
         for column, value in fixed.items():
             frame = frame[frame[column] == value]
         return frame.drop(columns=list(fixed))
-
-
-def load(path):
-    return Results(path)

@@ -1,6 +1,8 @@
 """Compute selection and software provenance."""
 from pathlib import Path
 import os
+import platform
+import sys
 import numpy as np
 import sklearn
 import torch
@@ -8,8 +10,15 @@ import torchvision
 
 
 def environment():
-    return {'torch': str(torch.__version__), 'torchvision': str(torchvision.__version__),
+    return {'python': platform.python_version(), 'platform': platform.platform(),
+            'torch': str(torch.__version__), 'torchvision': str(torchvision.__version__),
             'numpy': np.__version__, 'sklearn': sklearn.__version__}
+
+
+def hardware_name(device):
+    if device.type == 'cuda':
+        return f'{device}: {torch.cuda.get_device_name(device)}'
+    return f'{device}: {platform.processor() or platform.machine()}'
 
 
 def check_device(target='colab_gpu'):
@@ -28,15 +37,13 @@ def check_device(target='colab_gpu'):
         label = str(device)
     if device.type == 'cpu':
         torch.set_num_threads(min(4, os.cpu_count() or 1))
-    if (torch.ones(1, device=device) + 1).cpu().item() != 2:
-        raise RuntimeError('Device operation check failed')
-    print(f'Compute: {label} [{device}] — device check passed', flush=True)
+    torch.ones(1, device=device).cpu()  # Fails here, in Section 2, if the device cannot run anything.
+    print(f'Compute: {label} [{device}]', flush=True)
     return device
 
 
 def memory_usage(device):
-    """Record practical memory measurements with explicit units and scope."""
-    import sys
+    """Peak memory in bytes: GPU allocations, and the process's peak resident memory where the OS reports it."""
     usage = {}
     if device.type == 'cuda':
         usage['cuda_peak_allocated_bytes'] = torch.cuda.max_memory_allocated(device)

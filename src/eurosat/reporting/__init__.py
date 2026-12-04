@@ -9,7 +9,7 @@ from .style import STYLE, save_figure
 
 
 def build_report(*args, **kwargs):
-    from .report import build_report as build  # Imported on use: it needs the models and results code.
+    from .report import build_report as build  # Load the figure and table code only when a report is made.
     return build(*args, **kwargs)
 
 

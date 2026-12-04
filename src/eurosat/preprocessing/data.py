@@ -1,7 +1,6 @@
-"""Verified archive acquisition and a reusable audit of the extracted image files."""
+"""Download and verify the EuroSAT archive, extract it, and list every distinct image once."""
 from dataclasses import dataclass
 from pathlib import Path
-from collections import Counter
 import hashlib
 import json
 import shutil
@@ -22,19 +21,17 @@ class SourceDataset:
     archive_sha256: str
     source_id: str
     inventory: list
-    properties: dict
     integrity: dict
-    audit_path: Path
 
 
 def load_source(storage, scratch):
-    """Verify the ZIP and extracted bytes; reuse the decoded-pixel audit when valid."""
+    """Verify the ZIP and the extracted files; decode every image only the first time, then reuse that list."""
     storage = prepare_storage(storage)
     archive = storage / 'data/EuroSAT.zip'
 
     if not archive.exists():
         def download(temporary):
-            print('CACHE MISS archive: downloading EuroSAT RGB', flush=True)
+            print('Downloading EuroSAT RGB (90 MB)', flush=True)
             request = urllib.request.Request(DATA_URL, headers={'User-Agent': 'eurosat-representation-benchmark/0.1'})
             with urllib.request.urlopen(request, timeout=120) as response, temporary.open('wb') as stream:
                 shutil.copyfileobj(response, stream)
@@ -63,28 +60,20 @@ def load_source(storage, scratch):
                 atomic(target, lambda p, info=info: p.write_bytes(bundle.read(info)))
                 repaired += 1
 
-    (raw / '.complete').write_text(archive_id)
     candidates = [raw, *sorted(p for p in raw.rglob('*') if p.is_dir())]
     root = next((p for p in candidates if all((p / name).is_dir() for name in CLASSES)), None)
     if root is None:
         raise ValueError('The archive does not contain the ten expected class folders')
 
     audit_path = storage / 'cache' / f'dataset-{archive_id}.json'
-    audit = json.loads(audit_path.read_text()) if audit_path.exists() else None
-    if audit is not None and audit.get('archive_sha256') != archive_id:
-        raise ValueError('Cached image audit belongs to a different archive')
-
-    if audit is None or 'properties' not in audit:
+    audit = json.loads(audit_path.read_text(encoding='utf-8')) if audit_path.exists() else None
+    if audit is None:
         records, duplicates, seen = [], [], {}
-        sizes, modes = Counter(), Counter()
 
         for label, name in enumerate(CLASSES):
             for path in sorted((root / name).glob('*.jpg')):
                 try:
                     with Image.open(path) as image:
-                        image.load()
-                        sizes[f'{image.width}x{image.height}'] += 1
-                        modes[image.mode] += 1
                         rgb = image.convert('RGB')
                         fingerprint = hashlib.sha256(str(rgb.size).encode() + rgb.tobytes()).hexdigest()
                 except (OSError, ValueError) as error:
@@ -102,21 +91,20 @@ def load_source(storage, scratch):
                 seen[fingerprint] = row
                 records.append(row)
 
-        audit = {'archive_sha256': archive_id, 'records': records, 'duplicates': duplicates,
-                 'properties': {'native_sizes': dict(sizes), 'color_modes': dict(modes)}}
+        audit = {'archive_sha256': archive_id, 'records': records, 'duplicates': duplicates}
         write_json(audit_path, audit)
 
     records = audit['records']
-    inventory = [{'class': name, 'role': 'base (fine-tuning)' if name in BASE_CLASSES else 'novel (evaluated)',
+    inventory = [{'class': name, 'role': 'base (training)' if name in BASE_CLASSES else 'novel (evaluated)',
                   'archive_images': sum(Path(info.filename).parent.name == name for info in images),
                   'unique_images': sum(row['label'] == label for row in records)}
                  for label, name in enumerate(CLASSES)]
-    integrity = {'archive_md5_verified': True, 'files_crc_verified': len(images),
-                 'missing_or_changed_files_restored': repaired,
-                 'decoded_pixel_duplicates': len(audit['duplicates']), 'corrupt_images': 0}
+    integrity = {'files_crc_verified': len(images), 'missing_or_changed_files_restored': repaired,
+                 'decoded_pixel_duplicates': len(audit['duplicates'])}
 
-    print(f'Source audit: {len(images):,} files verified; {repaired} restored; '
+    print(f'Source audit: {len(images):,} files checked against the archive, {repaired:,} extracted or replaced; '
           f'{len(audit["duplicates"])} exact-pixel duplicates', flush=True)
 
-    return SourceDataset(root, records, archive_id, key({'archive': archive_id, 'records': records}),
-                         inventory, audit['properties'], integrity, audit_path)
+    return SourceDataset(root=root, records=records, archive_sha256=archive_id,
+                         source_id=key({'archive': archive_id, 'records': records}),
+                         inventory=inventory, integrity=integrity)

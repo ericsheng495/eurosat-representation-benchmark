@@ -1,4 +1,4 @@
-"""Verify the actual portable notebook in an isolated local Jupyter kernel."""
+"""Run the notebook headlessly in a fresh Jupyter kernel; EUROSAT_* variables override its settings."""
 import argparse
 import json
 import os
@@ -11,11 +11,12 @@ from nbclient import NotebookClient
 from jupyter_client import KernelManager
 from jupyter_client.kernelspec import KernelSpecManager
 
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode', choices=['full', 'smoke'], default='smoke')
     parser.add_argument('--models', help='Comma-separated; default: all four models')
-    parser.add_argument('--baselines', help='Comma-separated; default: untrained,pretrained,finetuned')
+    parser.add_argument('--baselines', help='Comma-separated; default: sat_trained,pretrained,finetuned')
     parser.add_argument('--tracks', help='Comma-separated; default: 1,2,3')
     parser.add_argument('--view-sweep', choices=['true', 'false'])
     parser.add_argument('--trials', type=int, help='test episodes per shot')
@@ -34,13 +35,16 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     notebook = nbformat.read(source, as_version=4)
     started = time.monotonic()
+
     def on_cell_start(cell, cell_index, **kwargs):
         if cell.cell_type == 'code':
             print(f'Cell {cell_index}: running', flush=True)
+
     def on_cell_executed(cell, **kwargs):
         for block in cell.get('outputs', []):
             if block.output_type == 'stream':
                 print(block.text, end='', flush=True)
+
     with tempfile.TemporaryDirectory(prefix='eurosat-representation-benchmark-kernel-') as temporary:
         spec = Path(temporary) / 'eurosat-fresh'
         spec.mkdir()

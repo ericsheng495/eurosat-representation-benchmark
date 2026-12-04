@@ -5,7 +5,8 @@ It uses the original-image embeddings the run already saved, so no model runs ag
               C is chosen by 5-fold cross-validation inside the development images; test labels choose nothing.
   dimensions  how many directions the embeddings really use: the participation ratio of their covariance,
               (sum of variances)^2 / (sum of squared variances), over all evaluated images.
-  top share   variance in the top five directions. A six-class head needs exactly five.
+  top share   variance in the top five principal directions, a descriptive concentration measure.
+              A six-class head does not force the backbone's embeddings to have rank five.
 """
 import numpy as np
 from joblib import delayed
@@ -35,10 +36,12 @@ def feature_check(parallel, original, labels, split, cs, seed):
     best = int(np.argmax(by_c))  # First maximum = smallest C among ties.
     pred, flag = _fit_predict(x, y, original[test], cs[best], seed)
     variance = np.linalg.svd(original - original.mean(axis=0), compute_uv=False) ** 2
+    total = variance.sum()  # 0 only if every embedding is the same; the two measures below are then undefined.
     return {'probe_accuracy': float(np.mean(pred == labels[test])), 'probe_c': cs[best],
             'probe_c_at_edge': best in (0, len(cs) - 1), 'cv_accuracy_by_c': by_c.tolist(), 'cs': cs,
             'folds': folds, 'train_images': len(dev), 'test_images': len(test),
             'nonconverged_fits': sum(f for _, f in scores) + flag,
-            'effective_dimensions': float(variance.sum() ** 2 / (variance ** 2).sum()),
-            'top_directions': TOP_DIRECTIONS, 'top_variance_share': float(variance[:TOP_DIRECTIONS].sum() / variance.sum()),
+            'effective_dimensions': float(total ** 2 / (variance ** 2).sum()) if total > 0 else None,
+            'top_directions': TOP_DIRECTIONS,
+            'top_variance_share': float(variance[:TOP_DIRECTIONS].sum() / total) if total > 0 else None,
             'images': len(original)}
