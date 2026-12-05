@@ -11,7 +11,8 @@ How this file maps to the report:
 | Experimental Setup | 2, with [research_info.md](research_info.md) section 4 | T2, T4, F1 |
 | Model Comparison | 3 | T1, F2, F3, F4, F5 |
 | Effect of Pretraining and Fine-Tuning | 4 | F11, T5, with T1 |
-| Effect of Support Augmentation | 5 | F6, F7, F8, T3, F9, F10 |
+| Effect of Support Augmentation | 5.1–5.4 | F6, F7, F8, T3, F9, F10 |
+| Augmentation–Model Matching | 5.5 | The table in section 5.5, with F6 |
 | Discussion | 7 | — |
 
 Sections 1–6 state results only. Sections 3–5 each end with a one-line takeaway. Explanations, open questions and limitations are in section 7, for the Discussion.
@@ -90,6 +91,7 @@ Accuracy (%) without augmentation, mean of 600 test episodes. The 95% intervals 
 
 - Macro-F1 is at most 2.9 pp below accuracy.
 - Pretrained gains more from 1 to 5 shots (+19.7 to +23.0 pp) than from 5 to 10 shots (+4.0 to +6.1 pp).
+- So does every backbone: +12.9 to +24.1 pp from 1 to 5 shots, and +4.0 to +10.6 pp from 5 to 10 shots.
 
 ### 3.2 Model differences (F2, F3)
 
@@ -225,9 +227,34 @@ At 1 shot, mean over the four models:
 At 1 shot, recall change in pp, mean over the four models. Single cells are noisy.
 
 - Noise lowers HerbaceousVegetation recall (−6.0 pretrained, −5.7 fine-tuned) and raises PermanentCrop recall (+4.4, +4.7).
-- Blur on fine-tuned raises HerbaceousVegetation and PermanentCrop (+7.8, +7.9) but lowers Pasture (−2.0).
+- Blur on fine-tuned raises HerbaceousVegetation and PermanentCrop (+7.9 each) but lowers Pasture (−2.0).
 - Erasing on sat-trained lowers River (−5.7) and raises Pasture (+3.3).
 - All augmentations on sat-trained lower River (−3.0), while the other classes gain 3.8–7.2 pp.
+
+### 5.5 Augmentation–model matching
+
+Mean gain over 1, 5 and 10 shots, in pp, for each backbone and method. Bold marks the largest gain in each row. Per-shot values and intervals are in F6. This table is made from results.json by a script; it is not one of the 16 report items.
+
+| Baseline | Model | flip | rotation | scale up | b/c | noise | blur | erasing | cutout |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Sat-trained | ResNet-18 | +1.4 | +1.7 | +2.4 | +2.9 | −0.1 | **+3.7** | +1.2 | +0.9 |
+| Sat-trained | ConvNeXt-T | +0.7 | **+0.8** | +0.6 | +0.4 | +0.4 | +0.2 | −0.6 | −0.1 |
+| Sat-trained | ViT-B/16 | +1.5 | +1.3 | **+2.0** | +1.7 | +1.3 | +1.4 | +1.4 | +1.3 |
+| Sat-trained | DINO ViT-S/16 | +1.3 | +1.3 | +1.8 | **+2.2** | +2.0 | +1.5 | +1.4 | +1.2 |
+| Pretrained | ResNet-18 | +0.4 | **+0.9** | +0.1 | 0.0 | −0.4 | −0.4 | −0.2 | −0.3 |
+| Pretrained | ConvNeXt-T | +0.5 | **+1.1** | +0.5 | 0.0 | 0.0 | +0.3 | +0.1 | +0.1 |
+| Pretrained | ViT-B/16 | +0.4 | **+1.2** | +0.5 | −0.1 | −0.4 | −0.4 | 0.0 | +0.1 |
+| Pretrained | DINO ViT-S/16 | +0.2 | **+0.4** | −0.1 | 0.0 | −0.1 | −0.2 | −0.1 | 0.0 |
+| Fine-tuned | ResNet-18 | +1.4 | +1.5 | +1.7 | +1.1 | −2.4 | **+2.2** | +1.1 | +0.8 |
+| Fine-tuned | ConvNeXt-T | +1.5 | **+1.8** | +1.7 | +1.6 | +0.6 | +1.5 | +0.3 | +0.3 |
+| Fine-tuned | ViT-B/16 | +1.0 | +1.4 | +2.8 | +1.9 | +1.0 | **+4.4** | +0.5 | +0.5 |
+| Fine-tuned | DINO ViT-S/16 | +1.4 | +1.4 | +3.1 | +1.1 | +0.5 | **+4.7** | +1.0 | +2.1 |
+
+- The largest pairs are fine-tuned ViT-B/16 and DINO with blur (+4.4 and +4.7 pp). The interval is above 0 at all three shots.
+- ConvNeXt-Tiny gains most from rotation in all three baselines. Sat-trained ConvNeXt gains at most +0.8 pp from any method.
+- ResNet-18 gains most from blur when sat-trained (+3.7 pp) and fine-tuned (+2.2 pp). Noise costs fine-tuned ResNet-18 2.4 pp, with the interval below 0 at all three shots.
+- The same method can act in opposite directions: noise gives sat-trained DINO +2.0 pp and fine-tuned ResNet-18 −2.4 pp.
+- With pretrained weights, rotation is the best method for all four models (+0.4 to +1.2 pp).
 
 **Takeaway:** support augmentation helps every backbone, the trained baselines most on average. The preferred single method depends on the baseline.
 
