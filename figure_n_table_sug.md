@@ -4,32 +4,33 @@ The 16 figures and tables for the final report. The experiment itself is describ
 
 - All 16 are made automatically from one full run and the training records of the two trained baselines. They are saved to `outputs/<run>/report/`: figures as PNG and PDF, tables as CSV.
 - 8 items go in the main text. The other 8 are supplementary.
+- The "Report subsection" column says where each item belongs in the report's Experiments and Results section. The results behind each item are in [research_result.md](research_result.md).
 - The notebook shows main items by default and supplementary items with `SHOW_DETAILS = True`. T4 is always shown in Section 8.
 - If a run cannot support an item, the item is skipped and the reason is given.
 
 ## Overview
 
-| ID | Title | Kind | Placement | Question it answers |
-|---|---|---|---|---|
-| **Methods** | | | | |
-| F1 | Augmented support views | Image grid | Supp. | What do the augmented images look like? |
-| T2 | Models and training | Table | Supp. | How big and costly is each model, and did the base-class training work? |
-| T4 | Labels used | Table | Supp. | How many labels does each role use? |
-| **Results: models and baselines** (notebook Section 6) | | | | |
-| T1 | Main results | Table | **Main** | Which model and baseline is most accurate at each shot? |
-| T5 | Many-label check | Table | **Main** | Is a few-shot gap between baselines lost information, or information that is hard to find? |
-| F2 | Few-shot curves | Line chart | **Main** | Does the model ranking change with more labels? |
-| F3 | Paired model differences | Forest plot | **Main** | Is one model reliably better than another? |
-| F4 | Per-class recall | Heatmap | Supp. | Which classes are hard, and for which model? |
-| F5 | Confusion matrices | Matrix grid | Supp. | Which classes get mixed up? |
-| F11 | Baseline effects | Forest plot | **Main** | What do ImageNet pretraining and satellite training each add? |
-| **Results: augmentation** (notebook Section 7) | | | | |
-| F6 | Augmentation gains | Heatmap | **Main** | Which methods help, for which model, baseline and shot? |
-| F7 | All-augmentation gain by shot | Line chart | Supp. | Does augmentation matter most with the fewest labels? |
-| F8 | Label-gap closure | Dot plot | **Main** | How many real labels is augmentation worth? |
-| T3 | Preferred augmentation | Table | **Main** | Which method is best for each model, chosen without test data? |
-| F9 | Number of views | Line chart | Supp. | Do more views keep helping? |
-| F10 | Class-level augmentation effects | Heatmap | Supp. | Does a method help one class and hurt another? |
+| ID | Title | Kind | Placement | Report subsection | Question it answers |
+|---|---|---|---|---|---|
+| **Methods** | | | | | |
+| F1 | Augmented support views | Image grid | Supp. | Experimental Setup | What do the augmented images look like? |
+| T2 | Models and training | Table | Supp. | Experimental Setup | How big and costly is each model, and did the base-class training work? |
+| T4 | Labels used | Table | Supp. | Experimental Setup | How many labels does each role use? |
+| **Results: models and baselines** (notebook Section 6) | | | | | |
+| T1 | Main results | Table | **Main** | Model Comparison | Which model and baseline is most accurate at each shot? |
+| T5 | Many-label check | Table | **Main** | Effect of Pretraining and Fine-Tuning | Is a few-shot gap between baselines lost information, or information that is hard to find? |
+| F2 | Few-shot curves | Line chart | **Main** | Model Comparison | Does the model ranking change with more labels? |
+| F3 | Paired model differences | Forest plot | **Main** | Model Comparison | Is one model reliably better than another? |
+| F4 | Per-class recall | Heatmap | Supp. | Model Comparison | Which classes are hard, and for which model? |
+| F5 | Confusion matrices | Matrix grid | Supp. | Model Comparison | Which classes get mixed up? |
+| F11 | Baseline effects | Forest plot | **Main** | Effect of Pretraining and Fine-Tuning | What do ImageNet pretraining and satellite training each add? |
+| **Results: augmentation** (notebook Section 7) | | | | | |
+| F6 | Augmentation gains | Heatmap | **Main** | Effect of Support Augmentation | Which methods help, for which model, baseline and shot? |
+| F7 | All-augmentation gain by shot | Line chart | Supp. | Effect of Support Augmentation | Does augmentation matter most with the fewest labels? |
+| F8 | Label-gap closure | Dot plot | **Main** | Effect of Support Augmentation | How many real labels is augmentation worth? |
+| T3 | Preferred augmentation | Table | **Main** | Effect of Support Augmentation | Which method is best for each model, chosen without test data? |
+| F9 | Number of views | Line chart | Supp. | Effect of Support Augmentation | Do more views keep helping? |
+| F10 | Class-level augmentation effects | Heatmap | Supp. | Effect of Support Augmentation | Does a method help one class and hurt another? |
 
 ## How to read them
 
@@ -52,7 +53,7 @@ The 16 figures and tables for the final report. The experiment itself is describ
 ### T2 · Models and training
 - **Shows:** one row per model. Type, pretraining, parameters and embedding size. Cost: embedding speed (images per second), classifier fitting time and peak GPU memory. For each trained baseline (sat-trained, fine-tuned): chosen learning rate, 6-class val and test accuracy, training time.
 - **Purpose:** context for model differences, and a check that both trained baselines learned the six base classes.
-- **Read it:** times are wall-clock on one computer (RTX 5060 Ti, 8-core CPU).
+- **Read it:** times are wall-clock on one computer (RTX 5060 Ti, 8-core CPU). The cost columns come from the pretrained backbone of each model. Embedding speed and memory depend only on the architecture. The classifier fitting time is for that backbone's 60 result groups.
 
 ### T4 · Labels used
 - **Shows:** one row per shot budget, plus all shots and the base-class training. Three columns of labeled images: those that train each classifier (the shot budget), those that only choose settings (development), and those that only score (test).
@@ -68,11 +69,11 @@ The 16 figures and tables for the final report. The experiment itself is describ
 ### T5 · Many-label check
 - **Shows:** the same 12 rows. Next to 10-shot accuracy from T1, three checks on the embeddings, with no augmentation:
   - accuracy when the classifier trains on every development image used in the episodes (2,999 of the 3,000) and is scored on all 7,000 test images. C is chosen by 5-fold cross-validation inside the development images.
-  - effective dimensions: how many directions the embeddings really use.
+  - effective dimensions: how many directions the embeddings really use. It is the participation ratio of the embedding covariance over all 9,999 evaluated images.
   - the share of variance in the top 5 directions. This describes variance concentration; a six-class head does not constrain the embedding rank to five.
 - **Purpose:** when one baseline is well below another in T1, T5 shows whether its embeddings lost the class information or only made it hard to find with few labels.
 - **Read it:** read the accuracy and the dimensions together.
-  - In the run of 2026-11-20, fine-tuned embeddings used about 5 directions, against 20–36 for pretrained, yet with many labels fine-tuned was about as accurate as pretrained. So some class information stayed usable with more labels; this check does not establish why the few-shot accuracy dropped.
+  - In the full run, fine-tuned embeddings used 4.5–4.7 effective dimensions, against 19.5–35.8 for pretrained. Yet with 2,999 labels, fine-tuned came within 1.1 pp of pretrained. So some class information stayed usable with more labels; this check does not establish why the few-shot accuracy dropped. Sat-trained stayed 8.7–12.6 pp below pretrained even with many labels.
   - A trained backbone loads only if its training record names its model, baseline and start, and its weights match the checksum in that record.
 
 ### F2 · Few-shot curves
@@ -90,7 +91,7 @@ The 16 figures and tables for the final report. The experiment itself is describ
 
 ### F5 · Confusion matrices
 - **Shows:** a 4×4 matrix for each model and baseline (12), at 10 shots. Each row is one true class, split by the label it received (shares).
-- **Purpose:** to see which classes get mixed up, such as HerbaceousVegetation and Pasture.
+- **Purpose:** to see which classes get mixed up. In the full run, the most common errors are PermanentCrop and HerbaceousVegetation, and River and Pasture.
 
 ### F11 · Baseline effects
 - **Shows:** three panels. Rows: model × shot. Mean paired differences in pp.

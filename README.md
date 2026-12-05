@@ -10,6 +10,7 @@ CS7643 project. Four image models (ResNet-18, ConvNeXt-Tiny, ViT-B/16 and DINO V
 |---|---|
 | [research_info.md](research_info.md) | The plan: design, setup, progress and limitations |
 | [figure_n_table_sug.md](figure_n_table_sug.md) | The 16 figures and tables, and what each one shows |
+| [research_result.md](research_result.md) | The results of the full run, summarized for the write-up |
 | [EuroSAT_Representation_Benchmark.ipynb](EuroSAT_Representation_Benchmark.ipynb) | Runs everything, from the data check to the report |
 | [SPLITS.md](SPLITS.md) | The fixed data split |
 | [docs/project-proposal.pdf](docs/project-proposal.pdf) | The original proposal. research_info.md lists what changed |

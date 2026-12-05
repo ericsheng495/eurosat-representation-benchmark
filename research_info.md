@@ -2,7 +2,7 @@
 
 The research plan for the EuroSAT few-shot benchmark. Where it differs from the [original proposal](docs/project-proposal.pdf), this file is the current version (section 6).
 
-> **Status (2026-12-04):** the first baseline is now **sat-trained** (section 4.3). Next: a smoke run of the new code, training the 8 trained backbones, and the full run (section 5).
+> **Status (2026-12-05):** the full run is done. Its results are in [research_result.md](research_result.md). Next: the write-up (section 5).
 
 ## 1. Summary
 
@@ -50,6 +50,16 @@ The IDs refer to [figure_n_table_sug.md](figure_n_table_sug.md).
 | All augmentations (track 2) | Do augmented support images help, and for which models and baselines? How much of the gap to more real labels do they close? | F6, F7, F8 |
 | Each augmentation (track 3) | Which methods help or hurt? Which model–method pairs work best? Do methods trade off between classes? Do more views help? | F6, T3, F10, F9 |
 
+In the report, each topic has a Results subsection:
+
+| Topic | Report subsection |
+|---|---|
+| Models (track 1) | Model Comparison |
+| Baselines | Effect of Pretraining and Fine-Tuning |
+| All augmentations and each augmentation (tracks 2 and 3) | Effect of Support Augmentation |
+
+The answers are in [research_result.md](research_result.md).
+
 ## 4. Setup
 
 ### 4.1 Data
@@ -61,6 +71,8 @@ EuroSAT RGB: 27,000 Sentinel-2 tiles, 64×64 px, 10 classes. The split is fixed 
 | Few-shot evaluation | HerbaceousVegetation, Pasture, PermanentCrop, River | 3,000 development · 7,000 test |
 | Base-class training (sat-trained, fine-tuned) | AnnualCrop, Forest, Highway, Industrial, Residential, SeaLake | 10,200 train · 3,400 val · 3,400 test |
 
+- Each base class is split 60/20/20 (train/val/test). Each evaluated class is split 30/70 (development/test).
+- When the data loads, the code checks the archive checksum and removes exact-pixel duplicates (there are none). It also checks that no development image has the same pixels as a test image.
 - In an episode, support and query images never overlap.
 - Development and test images never mix. One image can appear in many episodes.
 - Each shot budget has its own episodes, drawn independently. So the 1-shot supports are not a subset of the 5-shot supports.
@@ -76,7 +88,9 @@ EuroSAT RGB: 27,000 Sentinel-2 tiles, 64×64 px, 10 classes. The split is fixed 
 | ViT-B/16 | Transformer | Supervised | 768 | 85.8M |
 | DINO ViT-S/16 | Transformer | Self-supervised (no labels) | 384 | 21.7M |
 
-- The CNN embedding is the pooled feature vector before the classification head. The Transformer embedding is the final normalized class token.
+- The CNN embedding is the pooled feature vector before the final linear layer (for ConvNeXt, after its last LayerNorm). The Transformer embedding is the final normalized class token.
+- Embeddings are computed once per image and view, in full precision.
+- ImageNet weights: torchvision `IMAGENET1K_V1` for ResNet-18, ConvNeXt-Tiny and ViT-B/16, and the official DINO release for DINO ViT-S/16.
 - DINO ViT-S/16 replaces DINOv2, which was pretrained on far more data. Now all four models are pretrained on ImageNet-1K. DINO is pinned to commit 7c446df of its repository.
 
 ### 4.3 Baselines
@@ -89,7 +103,7 @@ EuroSAT RGB: 27,000 Sentinel-2 tiles, 64×64 px, 10 classes. The split is fixed 
 
 Each pair of baselines differs in one kind of training (F11):
 
-- Fine-tuned − sat-trained: the effect of ImageNet pretraining. Both had the same satellite training.
+- Fine-tuned − sat-trained: the effect of ImageNet pretraining. Both had the same satellite training recipe. Each chose its own learning rate on val, so the rates can differ ([research_result.md](research_result.md) section 2.2).
 - Fine-tuned − pretrained: the effect of satellite training. Both started from ImageNet.
 - Pretrained − sat-trained: ImageNet alone against satellite training alone.
 
@@ -104,7 +118,7 @@ No backbone ever trains on development or test images. The 12 backbones are kept
 - 10 epochs, batch 64. Mixed precision on a GPU, full precision on a CPU.
 - No augmentation, dropout or stochastic depth. ConvNeXt's default stochastic depth is turned off to match the other models.
 - Learning rate: 0.1× in epoch 1 (warmup), then a cosine decay over epochs 2–10.
-- Try 10 learning rates from 1e-6 to 1e-3. Keep the run and epoch with the best val accuracy; a tie keeps the smaller rate. Test accuracy is only a check.
+- Try 10 learning rates from 1e-6 to 1e-3. Keep the run and epoch with the best val accuracy; a tie keeps the smaller rate and the earlier epoch. Test accuracy is only a check.
 - A run that diverges does not stop the training. It is kept, with its losses saved as missing, and its val accuracy is compared like any other run's.
 - Then drop the head and freeze the backbone.
 
@@ -112,7 +126,7 @@ Each finished run is saved, so a stopped training resumes. Finished weights are 
 
 ### 4.4 Few-shot classifier
 
-- Multinomial logistic regression with L2 regularization, on L2-normalized embeddings.
+- Multinomial logistic regression with L2 regularization, on L2-normalized embeddings (scikit-learn, lbfgs solver, up to 5,000 iterations).
 - C is chosen on the development episodes: the value with the best mean accuracy, ties to the smaller C. It is chosen separately for each baseline, model, augmentation condition and shot.
 - The C candidates are ten values, one per decade from 0.001 to 1,000,000. A pick at either end is flagged. Section 6 says why the range is this wide.
 - With C fixed, a new classifier is fitted on each test episode's supports and scored on its queries.
@@ -129,6 +143,7 @@ Each finished run is saved, so a stopped training resumes. Finished weights are 
 - Track 2 combines exactly the eight track-3 views.
 - The repeat control has the same number of rows but no new pixels. It separates the effect of new views from the effect of more rows.
 - View sweep, in the same run, at 1 shot only: 1, 2, 4 and 8 views per image for the six methods that can make many different views. Each view count has a repeat control with the same number of rows. Flip stops at 2 views and rotation at 3.
+- Each backbone has 60 result groups: 12 conditions (none, all, repeat ×9, the 8 methods, repeat ×2) at 3 shots, plus 24 view-sweep groups at 1 shot. That is 720 groups for the 12 backbones.
 
 ### 4.6 Augmentation
 
@@ -153,10 +168,10 @@ Each finished run is saved, so a stopped training resumes. Finished weights are 
 
 ### 4.7 Metrics
 
-- Accuracy and Macro-F1 on the test queries, averaged over the 600 test episodes, with 95% bootstrap confidence intervals.
+- Accuracy and Macro-F1 on the test queries, averaged over the 600 test episodes, with 95% bootstrap confidence intervals. The intervals use 2,000 resamples of the episodes (percentile method).
 - Per-class recall and confusion matrices.
-- Paired differences in percentage points (pp) on the same episodes: model vs model, baseline vs baseline, augmentation vs none. Also the share of episodes with no gain.
-- Many-label check (T5): accuracy when the classifier learns from every development image in the episodes (2,999), and how many directions the embeddings really use.
+- Paired differences in percentage points (pp) on the same episodes: model vs model, baseline vs baseline, augmentation vs none. Their intervals resample the per-episode differences. Also the share of episodes with no gain.
+- Many-label check (T5): accuracy when the classifier learns from every development image in the episodes (2,999) and is scored on all 7,000 test images. C is chosen by 5-fold cross-validation inside the development images. T5 also gives how many directions the embeddings really use, over all 9,999 images.
 - Cost (T2): embedding speed, classifier fitting time and peak GPU memory. Labels used by role (T4).
 
 How to read the results:
@@ -171,16 +186,17 @@ How to read the results:
 | 1 | Agree the plan (this file and the figure plan) | Done. Two items are still open (section 8) |
 | 2 | Update the code and the notebook | Done. The sat-trained baseline was added on 2026-12-03 |
 | 3 | Install GPU PyTorch locally | Done: conda env `eurosat`, PyTorch 2.15, CUDA 13.2 |
-| 4 | Smoke run of every stage | To redo with the new code |
-| 5 | Train the 8 trained backbones (sat-trained and fine-tuned, 4 models each) | To do |
-| 6 | Full run: tracks 1–3 and the view sweep on all 12 backbones | To do |
-| 7 | Write-up | To do |
+| 4 | Smoke run of every stage | Done on 2026-12-04, before the last code fixes |
+| 5 | Train the 8 trained backbones (sat-trained and fine-tuned, 4 models each) | Done on 2026-12-05: 6.6 hours |
+| 6 | Full run: tracks 1–3 and the view sweep on all 12 backbones | Done on 2026-12-05: 720 result groups, 16 of 16 report items |
+| 7 | Write-up | In progress. Results: [research_result.md](research_result.md) |
 
-Earlier runs, kept for reference:
+Earlier runs, replaced by the full run above. Their files are deleted.
 
-- **First fine-tuning:** 2.8 hours. Chosen learning rates: ResNet 2e-5, ConvNeXt 1e-5, ViT and DINO 5e-6. 6-class val accuracy 99.7–99.8%. Sat-trained training should take about as long: same images, epochs and learning rates.
-- **Full run of 2026-11-20:** 720 result groups. Its first baseline was random, untrained weights, so its numbers do not describe the sat-trained baseline. The new full run replaces them.
+- **First fine-tuning (2026-11):** 2.8 hours. Chosen learning rates: ResNet 2e-5, ConvNeXt 1e-5, ViT and DINO 5e-6.
+- **Full run of 2026-11-20:** its first baseline was random, untrained weights, so its numbers do not describe the sat-trained baseline.
 - **Run with the old C range:** led to the many-label check (T5) and to the wider C range (section 6).
+- **Full run of 2026-12-04:** the same training results as the final run. In 12 of 720 groups, a float rounding error broke a C tie toward the larger C. It also used another random draw of the augmented views. Fixing the tie rule led to the final run.
 
 ## 6. Changes from the original proposal
 
@@ -200,10 +216,10 @@ Earlier runs, kept for reference:
 **Models and baselines**
 
 - The models differ in size, from 11M to 86M parameters. ViT-B/16 trained on ImageNet-1K alone is a weak ViT.
-- Every random choice uses one seed (42): the random start of each sat-trained model, one training run per learning rate, and one view per image and method. Confidence intervals cover the spread over episodes only, so small gaps within the sat-trained or fine-tuned baseline may not hold for another seed. Pretrained results depend only on the views.
+- Every random choice uses one seed (42): the random start of each sat-trained model, one training run per learning rate, and one view per image and method. Confidence intervals cover the spread over episodes only, so small gaps within the sat-trained or fine-tuned baseline may not hold for another seed. Pretrained results depend only on the views. Another draw of the views changed the preferred method (T3) in 11 of 36 rows ([research_result.md](research_result.md) section 7).
 - Sat-trained models learn from scratch on 10,200 small images for 10 epochs. That is a short schedule for training from scratch, especially for the Transformers. So this baseline is a lower reference, not the best a model can reach without ImageNet.
 - Both trained baselines learn other classes than the evaluated ones. They measure learning from satellite images, not knowledge of the test classes.
-- The learning rate is chosen by 6-class val accuracy. In the first fine-tuning run most rates reached 99.6–99.8%, so this choice says little about how well the embeddings transfer.
+- The learning rate is chosen by 6-class val accuracy. In the full run, 7–9 of the 10 fine-tuning rates reached 99.2–99.8%, so this choice says little about how well the embeddings transfer.
 
 **Data**
 
@@ -213,7 +229,7 @@ Earlier runs, kept for reference:
 
 **Method**
 
-- Blur changes smooth tiles very little. In a check of 40 development supports, 12 blurred views (mostly Pasture) looked almost the same as the original. A stronger blur would erase class cues such as orchard texture.
+- Blur changes smooth tiles very little. In a check of 40 development supports, 12 blurred views (mostly Pasture) looked almost the same as the original. That check used an earlier draw of the views. A stronger blur would erase class cues such as orchard texture.
 - Many conditions are compared. Choices are made on development data, and every condition is reported, including negative results.
 
 ## 8. Open items
@@ -231,5 +247,6 @@ Earlier runs, kept for reference:
 | Settings and defaults | Notebook Section 1; [src/eurosat/config.py](src/eurosat/config.py) |
 | Split | [splits_manifest.json](splits_manifest.json), [SPLITS.md](SPLITS.md) |
 | Figure and table plan | [figure_n_table_sug.md](figure_n_table_sug.md) |
+| Results summary for the write-up | [research_result.md](research_result.md) |
 | Trained weights | `cache/weights/sat_trained/`, `cache/weights/finetuned/` |
-| Results, figures and tables | `outputs/<run>/` (`results.json` and `report/`) |
+| Results, figures and tables | `outputs/<run>/` (`results.json` and `report/`). The full run: `outputs/a508ac11…/` |
