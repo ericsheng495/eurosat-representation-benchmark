@@ -9,8 +9,6 @@ from ..cache import key, write_json
 from ..runtime import environment
 from .embeddings import PREPROCESS
 
-LEGACY = 'legacy'
-
 
 def measurement_context(backbone, prepared, config, hardware):
     return {'backbone': backbone, 'dataset': prepared.dataset_id, 'selection': prepared.selection_id,
@@ -20,7 +18,7 @@ def measurement_context(backbone, prepared, config, hardware):
 
 
 def measurement_folder(storage, backbone):
-    """cache/costs/<backbone key>/. The previous code kept one file per backbone: <backbone key>.json."""
+    """cache/costs/<backbone key>/, one JSON file per measurement."""
     return storage / 'cache/costs' / key(backbone)
 
 
@@ -42,10 +40,6 @@ def reference_embedding_measurement(storage, backbone):
     """
     folder = measurement_folder(storage, backbone)
     measurements = [json.loads(path.read_text(encoding='utf-8')) for path in folder.glob('*.json')]
-    legacy = folder.with_suffix('.json')
-    if legacy.is_file():
-        measurements.append({**json.loads(legacy.read_text(encoding='utf-8')), 'id': LEGACY, 'context': {},
-                             'measured_utc': '', 'scope': 'legacy record: data, settings and hardware unrecorded'})
     return max(measurements, key=lambda m: (m['computed_images'], m['measured_utc']), default=None)
 
 
@@ -53,9 +47,7 @@ def measurement_source(reference, recorded):
     """Where the reference measurement came from, relative to this execution."""
     if reference is None:
         return None
-    if recorded is not None and reference['id'] == recorded['id']:
-        return 'this execution'
-    return 'earlier execution (legacy record)' if reference['id'] == LEGACY else 'earlier execution'
+    return 'this execution' if recorded is not None and reference['id'] == recorded['id'] else 'earlier execution'
 
 
 def classifier_totals(storage, groups):
@@ -66,6 +58,6 @@ def classifier_totals(storage, groups):
         with np.load(storage / group['file']) as saved:
             seconds += float(saved['fit_seconds'])
             fits += int(saved['fits'])
-            hardware.add(str(saved['fit_hardware']) if 'fit_hardware' in saved else 'unrecorded (legacy group)')
+            hardware.add(str(saved['fit_hardware']))
     return {'fit_seconds': seconds, 'fits': fits, 'classifier_scope': 'all selected result groups',
             'classifier_hardware': sorted(hardware)}

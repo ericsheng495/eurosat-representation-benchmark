@@ -2,7 +2,7 @@
 import pandas as pd
 
 from ..config import (AUGMENTATION_METHODS, BASELINE_LABELS, EMBEDDING_DIMENSIONS,
-                      MODEL_LABELS, MODEL_PRETRAINING, MODEL_ROLES, TRAINED_BASELINES)
+                      MODEL_LABELS, MODEL_PRETRAINING, MODEL_ROLES, TIE_TOLERANCE, TRAINED_BASELINES)
 from .analysis import MissingData, baselines_in, conditions_in, gains, models_in, shots_in
 from .style import METHOD_LABELS
 
@@ -38,7 +38,7 @@ def t5_many_label_check(results):
     """Few labels against all development labels, and how many directions the embeddings use."""
     checks = results.meta.get('feature_checks')
     if not checks:
-        raise MissingData('needs a results file with the many-label check (rerun Section 5)')
+        raise MissingData('needs the many-label check')
     shot = max(shots_in(results))
     few = results.summary()
     few = few[(few.condition == 'none') & (few.shots == shot)].set_index(['baseline', 'model'])
@@ -61,13 +61,6 @@ def t5_many_label_check(results):
                          'Effective dimensions': f'{dimensions:.1f}' if dimensions is not None else '—',
                          f'Variance in top {top} directions (%)': f'{share * 100:.0f}' if share is not None else '—'})
     return pd.DataFrame(rows).set_index(['Baseline', 'Model']), pd.DataFrame(numbers)
-
-
-def _embedding_measurement(cost):
-    """New results keep the measurement under embedding_reference; older results.json files stored it directly."""
-    if 'embedding_reference' in cost:
-        return cost['embedding_reference']
-    return cost if cost.get('computed_seconds') else None
 
 
 def _training_columns(baseline, record):
@@ -95,24 +88,23 @@ def t2_models(results):
     for model in models_in(results):
         costs = sorted((c for c in results.meta.get('costs', []) if c['model'] == model),
                        key=lambda cost: cost['baseline'] != 'pretrained')
-        timed = next((cost for cost in costs if _embedding_measurement(cost)), costs[0] if costs else {})
-        measurement = _embedding_measurement(timed) or {}
+        timed = next((cost for cost in costs if cost.get('embedding_reference')), costs[0] if costs else {})
+        measurement = timed.get('embedding_reference') or {}
         info = results.meta.get('model_info', {}).get(model, {})
         parameters = info.get('parameters') or next((cost['parameters'] for cost in costs if cost.get('parameters')),
                                                     None)
         speed = (measurement['computed_images'] / measurement['computed_seconds']
                  if measurement.get('computed_seconds') else None)
         memory = (measurement.get('embedding_memory') or {}).get('cuda_peak_allocated_bytes')
-        source = timed.get('embedding_reference_source', 'legacy measurement') if measurement else None
+        source = timed.get('embedding_reference_source') if measurement else None
         hardware = measurement.get('context', {}).get('hardware')
         number = {'model': model, 'parameters_millions': parameters / 1e6 if parameters else None,
                   'embedding_dim': info.get('embedding_dim', EMBEDDING_DIMENSIONS[model]),
                   'embedding_measurement_source': source,
                   'embedding_measured_images': measurement.get('computed_images'),
-                  'embedding_measurement_scope': (measurement.get('scope', 'unrecorded (legacy measurement)')
-                                                  if measurement else None),
+                  'embedding_measurement_scope': measurement.get('scope'),
                   'embedding_hardware': hardware,
-                  'classifier_scope': timed.get('classifier_scope', 'unrecorded (legacy measurement)'),
+                  'classifier_scope': timed.get('classifier_scope'),
                   'images_per_second': speed, 'classifier_fits': timed.get('fits'),
                   'classifier_fit_seconds': timed.get('fit_seconds'),
                   'peak_gpu_memory_gb': memory / 1e9 if memory else None}
@@ -153,8 +145,10 @@ def t3_preferred_augmentation(results):
                           if (baseline, model, method, shot) in dev.index}
                 if not scores:
                     continue
-                best = max(scores, key=lambda method: (scores[method], -methods.index(method)))
-                chosen = best if scores[best] > reference else 'none'
+                # A tie (within float noise) keeps the earlier method, and a method must beat 'none' by more.
+                top = max(scores.values())
+                best = next(method for method in scores if scores[method] >= top - TIE_TOLERANCE)
+                chosen = best if scores[best] > reference + TIE_TOLERANCE else 'none'
                 number = {'baseline': baseline, 'model': model, 'shots': shot, 'method': chosen,
                           'dev_gain': (scores[best] - reference) * 100 if chosen != 'none' else None}
                 row = {'Baseline': BASELINE_LABELS[baseline], 'Model': MODEL_LABELS[model], 'Shots': shot,
@@ -178,7 +172,7 @@ def t4_labels_used(results):
     """Labeled images by role. The shot budget fits each classifier; development labels only choose settings."""
     usage = results.meta.get('labels')
     if not usage:
-        raise MissingData('needs a results file that records label use (rerun Section 5)')
+        raise MissingData('needs the label counts')
     rows, numbers = [], []
     for k in [*map(str, shots_in(results)), 'all']:
         dev, test = usage['dev'][k], usage['test'][k]

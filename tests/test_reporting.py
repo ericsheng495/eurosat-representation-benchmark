@@ -61,7 +61,7 @@ class ReportingTests(unittest.TestCase):
             self.assertTrue(manifest['items'])
 
     def test_results_reject_a_baseline_this_code_does_not_know(self):
-        """Results from before 2026-12-03 used 'untrained'; they must fail, not lose those rows."""
+        """An unknown baseline must fail, not silently lose its rows."""
         with tempfile.TemporaryDirectory() as folder:
             results = self.make_results(Path(folder))
             meta = json.loads(results.path.read_text(encoding='utf-8'))

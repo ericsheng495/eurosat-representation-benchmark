@@ -89,7 +89,6 @@ class TrainingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(models, '_module', return_value=FakeModelFile()):
             weights_dir = Path(folder)
             network = models.training_network('resnet18', 'finetuned')
-            # start=None is a record written before 2026-12-03, by the old fine-tuning code.
             for wrong in [{'model': 'vit_b_16'}, {'baseline': 'sat_trained'},
                           {'start': 'random initialization'}, {'start': None}]:
                 with self.subTest(wrong=wrong):

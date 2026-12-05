@@ -1,10 +1,13 @@
 """Experiment presets and immutable dataset/checkpoint identities."""
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 import copy
 import math
 
-# Bump when cached embeddings or results must not be reused.
-PIPELINE_VERSION = '2'
+# Bump when cached weights, embeddings or results must not be reused.
+PIPELINE_VERSION = '3'
+# Accuracies are means of fractions, so a true tie can differ in the last float digit.
+# Real differences between scores are far larger than this.
+TIE_TOLERANCE = 1e-9
 DATA_URL = ('https://huggingface.co/datasets/torchgeo/eurosat/resolve/'
             'c877bcd43f099cd0196738f714544e355477f3fd/EuroSAT.zip')
 DATA_MD5 = 'c8fa014336c82ac7804f0398fcb19387'
@@ -150,9 +153,8 @@ class Config:
 
     @classmethod
     def from_dict(cls, values):
-        """Rebuild a saved configuration; settings that no longer exist are ignored."""
-        known = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in values.items() if k in known})
+        """Rebuild the configuration saved in a results.json."""
+        return cls(**values)
 
     def validate(self):
         if self.mode not in {'smoke', 'full'}:

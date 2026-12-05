@@ -13,13 +13,11 @@ from PIL import Image
 import torch
 from torch import nn
 
-from eurosat.cache import key, write_json
 from eurosat.config import Config
-from eurosat.experiments import Results, runner
+from eurosat.experiments import runner
 from eurosat.experiments.costs import (classifier_totals, measurement_context, measurement_source,
                                        record_embedding_measurement, reference_embedding_measurement)
 from eurosat.preprocessing.manifest import selection_id
-from eurosat.reporting.tables import t2_models
 
 
 class RunnerTests(unittest.TestCase):
@@ -87,36 +85,6 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(measurement_source(reference, None), 'earlier execution')
             self.assertIsNone(reference_embedding_measurement(storage, {'model': 'vit_b_16'}))
 
-    def test_measurement_saved_by_the_previous_code_is_used(self):
-        with tempfile.TemporaryDirectory() as folder:
-            storage = Path(folder)
-            backbone = {'model': 'resnet18', 'baseline': 'pretrained'}
-            write_json(storage / 'cache/costs' / f'{key(backbone)}.json',
-                       {'parameters': 100, 'computed_images': 50, 'computed_seconds': 5.0, 'embedding_memory': {}})
-            reference = reference_embedding_measurement(storage, backbone)
-            self.assertEqual(reference['computed_images'], 50)
-            self.assertEqual(measurement_source(reference, None), 'earlier execution (legacy record)')
-
-    def test_rerun_over_measurements_from_the_previous_code_keeps_t2_costs(self):
-        config = self.small_config()
-        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
-            root = Path(folder)
-            data = self.make_data(root, config)
-            network = nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Linear(3, 512)).eval()
-            with patch.object(runner, 'load_backbone', return_value=network):
-                runner.run(config, root, data, device=torch.device('cpu'))
-                # Leave only what the previous code saved on Drive: cache/costs/<backbone key>.json.
-                measurement = json.loads(next((root / 'cache/costs').rglob('*.json')).read_text(encoding='utf-8'))
-                shutil.rmtree(root / 'cache/costs')
-                write_json(root / 'cache/costs' / f"{key(measurement['context']['backbone'])}.json",
-                           {name: measurement[name] for name in
-                            ['parameters', 'computed_images', 'computed_seconds', 'embedding_memory']})
-                second = runner.run(config, root, data, device=torch.device('cpu'))
-            results = Results(second['results_path'])
-            table, _ = t2_models(results)
-            self.assertEqual(results.meta['model_info']['resnet18']['parameters'], 2048)
-            self.assertNotEqual(table.iloc[0]['Images / s'], '—')
-
     def test_parameters_are_counted_when_no_measurement_exists(self):
         config = self.small_config()
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
@@ -136,11 +104,11 @@ class RunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             storage = Path(folder)
             for name in ['first.npz', 'second.npz']:
-                np.savez(storage / name, fit_seconds=1.5, fits=3)
+                np.savez(storage / name, fit_seconds=1.5, fits=3, fit_hardware=np.array('cpu'))
             totals = classifier_totals(storage, [{'file': 'first.npz'}, {'file': 'second.npz'}])
             self.assertEqual(totals['fits'], 6)
             self.assertEqual(totals['fit_seconds'], 3.0)
-            self.assertIn('unrecorded (legacy group)', totals['classifier_hardware'])
+            self.assertEqual(totals['classifier_hardware'], ['cpu'])
 
 
 if __name__ == '__main__':

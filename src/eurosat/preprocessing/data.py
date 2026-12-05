@@ -48,8 +48,8 @@ def load_source(storage, scratch):
     repaired = 0
 
     with zipfile.ZipFile(archive) as bundle:
-        images = [info for info in bundle.infolist() if not info.is_dir()
-                  and Path(info.filename).suffix.lower() in {'.jpg', '.jpeg', '.png', '.tif', '.tiff'}]
+        images = [info for info in bundle.infolist()
+                  if not info.is_dir() and Path(info.filename).suffix.lower() == '.jpg']
         for info in images:
             target = raw / info.filename
             if not target.resolve().is_relative_to(raw.resolve()):

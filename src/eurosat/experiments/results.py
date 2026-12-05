@@ -46,7 +46,7 @@ class Results:
         order = {'baseline': BASELINES, 'model': list(MODEL_IDS)}
         for column, known in order.items():
             unknown = sorted(set(self.groups[column]) - set(known))
-            if unknown:  # e.g. 'untrained', the random-weight baseline used before 2026-12-03
+            if unknown:
                 raise ValueError(f'{self.path}: unknown {column} {unknown}; run the benchmark again with this code')
         self.confusion, rows = {}, []
         for entry in self.meta['groups']:

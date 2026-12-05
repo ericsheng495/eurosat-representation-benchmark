@@ -108,11 +108,12 @@ def base_class_data(storage, scratch, manifest_path):
     return source.root, parts, digest_file(manifest_path)
 
 
-def make_loader(root, records, batch_size, shuffle, seed, workers, device):
+def make_loader(root, records, batch_size, seed, workers, device):
+    """Shuffled with a fixed seed: the same order in every run. Records are sorted by class, so without the
+    shuffle the few batches of a smoke run would hold one class only."""
     dataset = Images(root, records, [(i, 'none', 0) for i in range(len(records))], seed)
-    generator = torch.Generator().manual_seed(seed) if shuffle else None  # Same order for every run.
-    return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, generator=generator, num_workers=workers,
-                      pin_memory=device.type == 'cuda', persistent_workers=workers > 0)
+    return DataLoader(dataset, batch_size=batch_size, shuffle=True, generator=torch.Generator().manual_seed(seed),
+                      num_workers=workers, pin_memory=device.type == 'cuda', persistent_workers=workers > 0)
 
 
 def evaluate(network, loader, device, use_amp, max_batches=None):
@@ -201,8 +202,8 @@ def train_model(name, baseline, data, weights_dir, device, recipe, workers=4, ma
     runs_dir = Path(weights_dir) / 'runs' / training_id[:16]
     runs_dir.mkdir(parents=True, exist_ok=True)
 
-    def loader(part, shuffle=False):
-        return make_loader(root, parts[part], recipe['batch_size'], shuffle, recipe['seed'], workers, device)
+    def loader(part):
+        return make_loader(root, parts[part], recipe['batch_size'], recipe['seed'], workers, device)
 
     runs = []
     for lr in recipe['learning_rates']:
@@ -214,7 +215,7 @@ def train_model(name, baseline, data, weights_dir, device, recipe, workers=4, ma
             runs.append(saved)
             note = 'finished earlier, reused'
         else:
-            loaders = {'train': loader('train', True), 'val': loader('val')}
+            loaders = {'train': loader('train'), 'val': loader('val')}
             state, record = train_run(name, baseline, lr, loaders, device, recipe, max_batches)
             del loaders
             save_weights(run_state, state)

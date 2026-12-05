@@ -101,7 +101,7 @@ python scripts/build_notebook.py --check
 
 The tests use small CPU models and temporary images. They do not rerun the benchmark.
 
-A saved training run is reused only while its split, starting weights, recipe and weight checksum match; runs saved before 2026-12-03 are trained again. Finished weights are reused on any device (the record keeps where they were trained); `python -m eurosat train --overwrite` trains them again. New weights give new embedding and result identities, so old caches are never mixed in. Reports read only what `results.json` saved and never rebuild a model.
+A saved training run is reused only while its split, starting weights, recipe and weight checksum match. Finished weights are reused on any device (the record keeps where they were trained); `python -m eurosat train --overwrite` trains them again. New weights give new embedding and result identities, so old caches are never mixed in. Reports read only what `results.json` saved and never rebuild a model.
 
 ## Data
 

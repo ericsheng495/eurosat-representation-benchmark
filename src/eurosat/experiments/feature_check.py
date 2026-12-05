@@ -13,7 +13,7 @@ from joblib import delayed
 from sklearn.model_selection import StratifiedKFold
 
 from ..config import BASE_CLASSES
-from .classifier import _fit_predict
+from .classifier import _fit_predict, first_best
 
 FOLDS = 5
 TOP_DIRECTIONS = len(BASE_CLASSES) - 1
@@ -33,7 +33,7 @@ def feature_check(parallel, original, labels, split, cs, seed):
     parts = list(StratifiedKFold(folds, shuffle=True, random_state=seed).split(x, y))
     scores = parallel(delayed(_fold_accuracy)(x, y, train, held, c, seed) for c in cs for train, held in parts)
     by_c = np.array([score for score, _ in scores]).reshape(len(cs), folds).mean(axis=1)
-    best = int(np.argmax(by_c))  # First maximum = smallest C among ties.
+    best = first_best(by_c)  # Smallest C among ties.
     pred, flag = _fit_predict(x, y, original[test], cs[best], seed)
     variance = np.linalg.svd(original - original.mean(axis=0), compute_uv=False) ** 2
     total = variance.sum()  # 0 only if every embedding is the same; the two measures below are then undefined.
