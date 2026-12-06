@@ -1,4 +1,4 @@
-"""Training code. The only training in this project is fine-tuning for baseline 3."""
-from .finetune import RECIPE, fine_tune, finetuned_weights_dir
+"""Training for the two trained baselines (sat-trained and fine-tuned) on the six base classes."""
+from .train import RECIPE, train_baselines
 
-__all__ = ['RECIPE', 'fine_tune', 'finetuned_weights_dir']
+__all__ = ['RECIPE', 'train_baselines']

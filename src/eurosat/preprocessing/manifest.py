@@ -1,4 +1,4 @@
-"""Validate the complete split contract, then select fixed episodes for execution."""
+"""Check the shared splits_manifest.json against the images, then pick the episodes this run uses."""
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -8,13 +8,19 @@ from ..config import BASE_CLASSES, CLASSES, NOVEL_CLASSES
 from .data import load_source
 
 
+# What validate_manifest checks; it raises on the first failure, so a returned manifest passed them all.
+MANIFEST_CHECKS = ['Class order, shot budgets and query count',
+                   'Full image coverage and unique pool membership',
+                   'Development/test filename and decoded-pixel isolation',
+                   'Support/query separation in every committed episode']
+
+
 @dataclass
 class ValidatedManifest:
     payload: dict
     sha256: str
     pools: list
     episode_counts: list
-    checks: list
 
 
 @dataclass
@@ -23,9 +29,8 @@ class EpisodeData:
     records: list
     split: dict
     dataset_id: str
-    trials: list
     episodes: dict
-    source: dict
+    provenance: dict
     selection_id: str
     audit_dir: Path
 
@@ -36,7 +41,7 @@ def validate_manifest(path, source):
     if not path.is_file():
         raise FileNotFoundError(f'Copy the committed splits_manifest.json to {path}')
 
-    saved = json.loads(path.read_text())
+    saved = json.loads(path.read_text(encoding='utf-8'))
     meta = saved['meta']
     if meta['base_classes'] != BASE_CLASSES or meta['novel_classes'] != NOVEL_CLASSES:
         raise ValueError('Manifest class membership/order differs from this project')
@@ -66,7 +71,7 @@ def validate_manifest(path, source):
 
             used.update(members)
             pools[cls, name] = members
-            rows.append({'class': cls, 'role': 'base (fine-tuning)' if cls in BASE_CLASSES else 'novel',
+            rows.append({'class': cls, 'role': 'base (training)' if cls in BASE_CLASSES else 'novel (evaluated)',
                          'pool': name, 'images': len(members)})
 
         if used != set(inventory[cls]):
@@ -94,15 +99,10 @@ def validate_manifest(path, source):
                         raise ValueError(f'{phase}/{shots}/{number}/{cls}: invalid support/query assignments')
 
             counts.append({'phase': phase, 'shots': shots, 'episodes': len(episodes),
-                           'support_per_episode': 4 * shots, 'query_per_episode': 4 * meta['n_query']})
+                           'support_per_episode': len(NOVEL_CLASSES) * shots,
+                           'query_per_episode': len(NOVEL_CLASSES) * meta['n_query']})
 
-    checks = [
-        {'check': 'Class order, shot budgets and query count', 'result': 'passed'},
-        {'check': 'Full image coverage and unique pool membership', 'result': 'passed'},
-        {'check': 'Development/test filename and decoded-pixel isolation', 'result': 'passed'},
-        {'check': 'Support/query separation in every committed episode', 'result': 'passed'},
-    ]
-    return ValidatedManifest(saved, digest_file(path), rows, counts, checks)
+    return ValidatedManifest(saved, digest_file(path), rows, counts)
 
 
 def select_episodes(source, validated, config, storage):
@@ -120,8 +120,9 @@ def select_episodes(source, validated, config, storage):
                 raise ValueError('Requested episode count exceeds the committed manifest')
             selected[phase][str(shots)] = episodes[:limit]
             for episode in selected[phase][str(shots)]:
-                referenced.update(f'{cls}/{name}' for cls, parts in episode.items()
-                                  for role in ['support', 'query'] for name in parts[role])
+                for cls, parts in episode.items():
+                    for name in parts['support'] + parts['query']:
+                        referenced.add(f'{cls}/{name}')
 
     available = {row['path']: row for row in source.records}
     records = [available[name] for name in sorted(referenced)]
@@ -130,30 +131,36 @@ def select_episodes(source, validated, config, storage):
     def indices(episode, role):
         return [lookup[f'{cls}/{name}'] for cls in NOVEL_CLASSES for name in episode[cls][role]]
 
-    episodes = {phase: {k: [{'support': indices(ep, 'support'), 'query': indices(ep, 'query')}
-                            for ep in items] for k, items in groups.items()}
-                for phase, groups in selected.items()}
-    trials = [{str(k): episodes['test'][str(k)][i]['support'] for k in config.shots}
-              for i in range(config.trials)]
-    split = {phase: sorted({i for items in episodes[phase].values() for ep in items
-                            for role in ['support', 'query'] for i in ep[role]}) for phase in ['dev', 'test']}
+    episodes = {}
+    for phase, groups in selected.items():
+        episodes[phase] = {}
+        for shots, items in groups.items():
+            episodes[phase][shots] = [{'support': indices(ep, 'support'), 'query': indices(ep, 'query')}
+                                      for ep in items]
+    split = {}
+    for phase, groups in episodes.items():
+        image_indices = set()
+        for items in groups.values():
+            for episode in items:
+                image_indices.update(episode['support'])
+                image_indices.update(episode['query'])
+        split[phase] = sorted(image_indices)
     provenance = {'sha256': validated.sha256, 'dev_episodes': len(next(iter(episodes['dev'].values()))),
-                  'test_episodes': config.trials, 'query_per_class': saved['meta']['n_query'],
-                  'selection': 'C chosen on development episodes only; augmentation settings fixed before runs'}
+                  'test_episodes': config.trials, 'query_per_class': saved['meta']['n_query']}
     dataset_id = key({'source_dataset': source.source_id, 'manifest': validated.sha256, 'records': records})
-    selected = selection_id(config)
-    audit_dir = Path(storage) / 'cache/data-audits' / validated.sha256 / selected
+    selection = selection_id(config)
+    audit_dir = Path(storage) / 'cache/data-audits' / validated.sha256 / selection
     audit_dir.mkdir(parents=True, exist_ok=True)
-    write_json(audit_dir / 'audit.json', {'archive_sha256': source.archive_sha256,
-               'manifest_sha256': validated.sha256, 'source_integrity': source.integrity,
-               'class_inventory': source.inventory, 'pool_counts': validated.pools,
-               'episode_counts': validated.episode_counts, 'checks': validated.checks,
-               'selection': provenance, 'selected_unique_images': len(records)})
+    write_json(audit_dir / 'audit.json', {
+        'archive_sha256': source.archive_sha256, 'manifest_sha256': validated.sha256,
+        'source_integrity': source.integrity, 'class_inventory': source.inventory, 'pool_counts': validated.pools,
+        'episode_counts': validated.episode_counts, 'checks': MANIFEST_CHECKS, 'selection': provenance,
+        'selected_unique_images': len(records)})
     write_json(audit_dir / 'selected-records.json', records)
     write_json(audit_dir / 'selected-episodes.json', episodes)
 
-    return EpisodeData(source.root, records, split, dataset_id, trials, episodes,
-                       provenance, selected, audit_dir)
+    return EpisodeData(root=source.root, records=records, split=split, dataset_id=dataset_id,
+                       episodes=episodes, provenance=provenance, selection_id=selection, audit_dir=audit_dir)
 
 
 def selection_id(config):
@@ -162,6 +169,7 @@ def selection_id(config):
 
 
 def prepare_manifest_data(storage, scratch, config, path):
+    config.validate()
     source = load_source(storage, scratch)
     validated = validate_manifest(path, source)
     return select_episodes(source, validated, config, storage)

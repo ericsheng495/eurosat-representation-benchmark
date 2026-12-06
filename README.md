@@ -1,6 +1,6 @@
 # EuroSAT Few-Shot Benchmark
 
-CS7643 project. Four image models (ResNet-18, ConvNeXt-Tiny, ViT-B/16 and DINO ViT-S/16) classify satellite land cover from 1, 5 or 10 labeled images per class. Each model is tested untrained, ImageNet-pretrained and fine-tuned, with and without augmenting the labeled images.
+CS7643 project. Four image models (ResNet-18, ConvNeXt-Tiny, ViT-B/16 and DINO ViT-S/16) classify satellite land cover from 1, 5 or 10 labeled images per class. Each model is tested in three baselines: **sat-trained** (random start, trained only on six other EuroSAT classes), **pretrained** (ImageNet only) and **fine-tuned** (ImageNet, then the same six classes). Every baseline runs with and without augmenting the labeled images.
 
 **Team:** Andrew Dao, Eric Sheng, Eunhyeok Jang and Yanru Yang.
 
@@ -10,6 +10,7 @@ CS7643 project. Four image models (ResNet-18, ConvNeXt-Tiny, ViT-B/16 and DINO V
 |---|---|
 | [research_info.md](research_info.md) | The plan: design, setup, progress and limitations |
 | [figure_n_table_sug.md](figure_n_table_sug.md) | The 16 figures and tables, and what each one shows |
+| [research_result.md](research_result.md) | The results of the full run, summarized for the write-up |
 | [EuroSAT_Representation_Benchmark.ipynb](EuroSAT_Representation_Benchmark.ipynb) | Runs everything, from the data check to the report |
 | [SPLITS.md](SPLITS.md) | The fixed data split |
 | [docs/project-proposal.pdf](docs/project-proposal.pdf) | The original proposal. research_info.md lists what changed |
@@ -29,14 +30,14 @@ jupyter notebook EuroSAT_Representation_Benchmark.ipynb
 In the notebook, set `MODE` in Section 1 (`'smoke'` for a quick code check, `'full'` for the experiment). Then choose **Kernel → Restart Kernel and Run All Cells**.
 
 - The first run downloads EuroSAT (90 MB) and the pretrained weights (0.6 GB).
-- On the RTX 5060 Ti, fine-tuning takes about 3 hours. The rest takes about 2 hours the first time, while embeddings are computed.
+- On the RTX 5060 Ti, training the sat-trained and fine-tuned baselines takes about 3 hours each. The rest takes about 2 hours the first time, while embeddings are computed.
 - Saved work is reused. A stopped run resumes, and finished models are not trained again.
 - Restart the kernel after you change code in `src/`.
 
 From a terminal, the same steps are:
 
 ```sh
-python -m eurosat finetune --models all
+python -m eurosat train --models all
 python -m eurosat run --mode full
 ```
 
@@ -58,8 +59,8 @@ data/             EuroSAT.zip and the extracted images
 cache/
   embeddings/     embeddings for every backbone, image and view
   results/        one file per result group
-  weights/        pretrained downloads and fine-tuned models
-  costs/          embedding cost per backbone (for T2)
+  weights/        pretrained downloads, sat_trained/ and finetuned/ models
+  costs/          embedding measurements per backbone, each with its data, settings and hardware (for T2)
   data-audits/    data-check exports
 outputs/<run>/    results.json and report/ (figures as PNG and PDF, tables as CSV)
 ```
@@ -73,7 +74,7 @@ src/eurosat/
   cli.py            terminal commands
   preprocessing/    data download and checks, the split, image transforms and augmentation
   models/           one file per model, and how the three baselines are built
-  training/         fine-tuning
+  training/         training of the sat-trained and fine-tuned baselines
   experiments/      embeddings, classifier, conditions, the run loop, the many-label check, results
   reporting/        figures, tables and the report
 scripts/
@@ -86,9 +87,22 @@ make_splits.py      made splits_manifest.json (kept for reference)
 
 - Use feature branches and pull requests.
 - Keep the shared `splits_manifest.json`. Do not make new splits.
-- To change notebook cells, edit `scripts/build_notebook.py` and run `python scripts/build_notebook.py`.
+- To change notebook cells, edit `scripts/build_notebook.py` and run `python scripts/build_notebook.py`. Regeneration keeps the settings you edited; settings left at their default follow the defaults in `scripts/build_notebook.py` and `src/eurosat/config.py`. It clears saved notebook outputs when cells or `src/` change (line endings are ignored).
 - Only one run should write to a storage folder at a time.
 - Smoke results only check the code. They are not research results.
+
+## Tests
+
+After installing the project, run:
+
+```sh
+python -m unittest discover -s tests -v
+python scripts/build_notebook.py --check
+```
+
+The tests use small CPU models and temporary images. They do not rerun the benchmark.
+
+A saved training run is reused only while its split, starting weights, recipe and weight checksum match. Finished weights are reused on any device (the record keeps where they were trained); `python -m eurosat train --overwrite` trains them again. New weights give new embedding and result identities, so old caches are never mixed in. Reports read only what `results.json` saved and never rebuild a model.
 
 ## Data
 

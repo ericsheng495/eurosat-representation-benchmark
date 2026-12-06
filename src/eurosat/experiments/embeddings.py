@@ -1,4 +1,4 @@
-"""Frozen-backbone embeddings, cached on disk so each image and view is computed once per backbone.
+"""Frozen-backbone embeddings cached for each requested image set and view.
 
 Everything a backbone still needs (originals and every augmented view) is computed in a single pass,
 so image-loading processes start once per backbone rather than once per set.
@@ -11,7 +11,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from ..cache import atomic, key
-from ..models import EMBEDDING_DIMENSIONS
+from ..config import EMBEDDING_DIMENSIONS
 from ..preprocessing import Images
 
 PREPROCESS = 'rgb-bilinear224-imagenet-normalization-v1'
@@ -40,7 +40,9 @@ class EmbeddingStore:
         self.storage, self.backbone_id, self.model_name = storage, backbone_id, model_name
         self.load_model, self.prepared, self.config, self.device = load_model, prepared, config, device
         self.width = EMBEDDING_DIMENSIONS[model_name]
-        self.model, self.stats = None, {'computed_images': 0, 'computed_seconds': 0.0, 'cached_sets': 0, 'computed_sets': 0}
+        self.model = None
+        self.stats = {'computed_images': 0, 'computed_seconds': 0.0, 'cached_sets': 0, 'computed_sets': 0,
+                      'computed_requests': []}
 
     def get_many(self, requests):
         """requests = [(image indices, policy, view), ...] -> one L2-normalized array per request, in order."""
@@ -61,6 +63,9 @@ class EmbeddingStore:
                 arrays[i] = features[start:start + len(requests[i][0])]
                 start += len(requests[i][0])
                 save_array(path, arrays[i])
+                indices, policy, view = requests[i]
+                self.stats['computed_requests'].append({'file': path.relative_to(self.storage).as_posix(),
+                                                       'images': len(indices), 'policy': policy, 'view': view})
             self.stats['computed_sets'] += len(missing)
         return arrays
 
@@ -87,7 +92,6 @@ class EmbeddingStore:
 
     def release(self):
         if self.model is not None:
-            del self.model
             self.model = None
             if self.device.type == 'cuda':
                 torch.cuda.empty_cache()

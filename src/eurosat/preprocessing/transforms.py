@@ -1,9 +1,8 @@
 """Model input and support-image augmentation: 8 methods, deterministic per image and view.
 
-Rules (research_info.md, section 4.6):
-  - no black edges; no duplicate views of one image; every view differs clearly from its original
-  - all models and baselines get the same views: a view depends only on the image, the method,
-    the view number and the seed
+All models and baselines get the same views, determined by image, method, view number and seed.
+Zoom and quarter turns leave no filled borders. Different operations can still give the same pixels:
+a symmetric tile looks the same flipped, and blur barely changes a smooth one.
 Magnitudes come from AUGMENTATION_DEFAULTS in config.py or the notebook's Settings cell.
 """
 import math
@@ -20,22 +19,21 @@ IMAGENET_MEAN = (.485, .456, .406)
 IMAGENET_STD = (.229, .224, .225)
 BILINEAR = InterpolationMode.BILINEAR
 
-# Methods with a fixed set of outputs. Each image gets its own shuffled order, and view k uses the
-# k-th entry, so the views of one image never repeat.
+# Methods with a fixed set of operations. Each image gets its own shuffled order; view k uses the k-th one.
 DISCRETE = {
-    'flip': [('left-right', TF.hflip), ('top-bottom', TF.vflip)],
-    'rotation': [(f'{90 * k} degrees', lambda image, t=t: image.transpose(t)) for k, t in
-                 [(1, Image.Transpose.ROTATE_90), (2, Image.Transpose.ROTATE_180), (3, Image.Transpose.ROTATE_270)]],
+    'flip': [TF.hflip, TF.vflip],
+    'rotation': [lambda image, turn=turn: image.transpose(turn)
+                 for turn in [Image.Transpose.ROTATE_90, Image.Transpose.ROTATE_180, Image.Transpose.ROTATE_270]],
 }
 
 
-def distinct_option(policy, seed, view):
-    """(name, function) of a flip/rotation view. Raises if the method has no more distinct views."""
-    options = DISCRETE[policy]
-    if view >= len(options):
-        raise ValueError(f'{policy} has only {len(options)} distinct views; view {view} would repeat one')
-    order = random.Random(seed).sample(range(len(options)), len(options))
-    return options[order[view]]
+def discrete_operation(policy, seed, view):
+    """The flip or rotation for this view; an image's views never reuse an operation."""
+    operations = DISCRETE[policy]
+    if not 0 <= view < len(operations):
+        raise ValueError(f'{policy} has only {len(operations)} operations; view {view} would repeat one')
+    order = random.Random(seed).sample(range(len(operations)), len(operations))
+    return operations[order[view]]
 
 
 def signed_change(rng, low, high):
@@ -54,10 +52,9 @@ def image_tensor(path, policy='none', seed=0, params=None, view=0):
         image = TF.resize(image.convert('RGB'), [IMAGE_SIZE, IMAGE_SIZE], BILINEAR)
 
     if policy in DISCRETE:
-        image = distinct_option(policy, seed, view)[1](image)
+        image = discrete_operation(policy, seed, view)(image)
     elif policy == 'scale_up':
-        # Continuous zoom about the center (zoom > 1 always covers the frame, so no edges are filled).
-        # Unlike an integer-pixel crop, every draw gives a different view.
+        # Zoom about the center; a zoom above 1 always covers the frame, so no edges are filled.
         zoom = rng.uniform(p['min_zoom'], p['max_zoom'])
         image = TF.affine(image, angle=0., translate=[0, 0], scale=zoom, shear=[0., 0.], interpolation=BILINEAR)
     elif policy == 'brightness_contrast':
