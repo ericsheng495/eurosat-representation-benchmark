@@ -1,8 +1,8 @@
 """The notebook's helper: one object per run, one method per notebook section.
 
-    run = nb.Run.from_settings(globals())   # 2 Setup: read the Section 1 settings, check the device
+    run = nb.Run.from_settings(settings)    # 2 Setup: read the Section 1 settings, check the device
     run.check_data()                        # 3 Data check
-    run.fine_tune()                         # 4 Fine-tune
+    run.train()                             # 4 Train the sat-trained and fine-tuned baselines
     run.run()                               # 5 Run, then make the report figures and tables
     run.show_models()                       # 6 Results: models and baselines
     run.show_augmentation()                 # 7 Results: augmentation
@@ -15,7 +15,8 @@ import json
 import os
 from pathlib import Path
 
-from .config import (AUGMENTATION_DEFAULTS, BASELINES, MODEL_IDS, MODEL_LABELS, Config, augmentation_table)
+from .config import (AUGMENTATION_DEFAULTS, BASELINE_LABELS, BASELINES, MODEL_IDS, MODEL_LABELS, TRAINED_BASELINES,
+                     Config, augmentation_table)
 from .runtime import check_device
 
 # Automated runs (scripts/execute_notebook.py) override Section 1 settings with these variables.
@@ -69,7 +70,7 @@ class Run:
                 s[name] = convert(os.environ[variable])
                 print(f'{name} = {s[name]!r} (from {variable})')
         if s['REPORT_RESULTS']:
-            config = Config.from_dict(json.loads(Path(s['REPORT_RESULTS']).read_text())['config'])
+            config = Config.from_dict(json.loads(Path(s['REPORT_RESULTS']).read_text(encoding='utf-8'))['config'])
         else:
             config = Config.for_mode(s['MODE'], models=_names(s['MODELS'], MODEL_IDS),
                                      baselines=_names(s['BASELINES'], BASELINES), tracks=list(s['TRACKS']),
@@ -91,9 +92,13 @@ class Run:
         c = self.config
         changed = [f'{method}.{name} = {value}' for method, params in c.augmentation.items()
                    for name, value in params.items() if value != AUGMENTATION_DEFAULTS[method][name]]
+        trained = [b for b in c.baselines if b in TRAINED_BASELINES]
         rows = [('Mode', 'smoke (quick code check)' if c.mode == 'smoke' else 'full (the experiment)'),
                 ('Models', ', '.join(MODEL_LABELS[m] for m in c.models)),
-                ('Baselines', ', '.join(c.baselines)),
+                ('Baselines', ', '.join(BASELINE_LABELS[b] for b in c.baselines)),
+                ('Backbones', f'{len(c.models) * len(c.baselines)} = {len(c.models)} models × '
+                              f'{len(c.baselines)} baselines; {len(c.models) * len(trained)} trained here, '
+                              f'{len(c.models) * (len(c.baselines) - len(trained))} ImageNet-only'),
                 ('Tracks', ', '.join(map(str, c.tracks)) + (' + view sweep' if c.view_sweep else '')),
                 ('Episodes per shot', f"{2 if c.mode == 'smoke' else 100} development + {c.trials} test"),
                 ('Augmentation', 'defaults' if not changed else 'changed: ' + '; '.join(changed)),
@@ -117,55 +122,75 @@ class Run:
         import pandas as pd
         from .preprocessing import load_source, select_episodes, validate_manifest
         from .preprocessing.audit import data_figures, episode_table, inspect_batch, usage_table
+        from .preprocessing.manifest import MANIFEST_CHECKS
 
         source = load_source(self.storage, self.scratch)
         validated = validate_manifest(self.manifest, source)
         self.prepared = prepared = select_episodes(source, validated, self.config, self.storage)
-        batch, usage, figures = inspect_batch(prepared, self.config), usage_table(prepared), data_figures(prepared, validated)
+        self.results = self.report = None
+        batch, usage = inspect_batch(prepared, self.config), usage_table(prepared)
+        figures = data_figures(prepared, validated)
         integrity, dev = source.integrity, len(next(iter(prepared.episodes['dev'].values())))
         rows = [('Archive checksum', 'EuroSAT.zip matches the published MD5'),
                 ('Extracted files', f"{integrity['files_crc_verified']:,} files match the archive"),
-                ('Images', f"{integrity['corrupt_images']} corrupt, {integrity['decoded_pixel_duplicates']} duplicates"),
-                *[(check['check'], 'every pool and episode') for check in validated.checks],
+                ('Exact-pixel duplicates', f"{integrity['decoded_pixel_duplicates']} removed (first copy kept)"),
+                *[(check, 'every pool and episode') for check in MANIFEST_CHECKS],
                 ('Episodes selected', f'{dev} development + {self.config.trials} test per shot, '
                                       f'{len(prepared.records):,} images'),
-                ('Model input', f"{tuple(batch['batch_shape'][1:])}, finite, identical on re-read")]
+                ('Model input', f"{tuple(batch['batch_shape'][1:])}, finite values")]
         _display(pd.DataFrame(rows, columns=['check (all passed)', 'detail']).set_index('check (all passed)'))
         _image(figures['support_examples'], 650)
         if self.show_details:
             _display(pd.DataFrame(source.inventory), pd.DataFrame(validated.pools),
-                     pd.DataFrame(validated.episode_counts), usage, episode_table(prepared, 'dev', 5, 0),
+                     pd.DataFrame(validated.episode_counts), usage,
+                     episode_table(prepared, 'dev', min(self.config.shots), 0),
                      pd.Series(batch, name='value').to_frame())
             _image(figures['novel_pools'], 650)
+        return prepared
 
-    def fine_tune(self):
-        """Section 4: train the fine-tuned baseline. Finished models and learning rates are reused."""
-        if self.report_only or 'finetuned' not in self.config.baselines:
-            print('Skipped: report only, or no fine-tuned baseline in BASELINES.')
+    def train(self):
+        """Section 4: train the sat-trained and fine-tuned baselines; finished runs are reused."""
+        baselines = [baseline for baseline in self.config.baselines if baseline in TRAINED_BASELINES]
+        if self.report_only:
+            print('Report only: training skipped.')
+            return
+        if not baselines:
+            print('Training skipped: BASELINES has no trained baseline (sat_trained, finetuned).')
             return
         import pandas as pd
-        from .training import fine_tune
+        from .training import train_baselines
         smoke = self.config.mode == 'smoke'
         if smoke:
-            print('Smoke mode: 2 batches per epoch into a separate folder, only to check the code.')
-        records = fine_tune(self.config.models, self.storage, self.scratch, self.manifest,
-                            workers=self.config.workers, smoke=smoke)
-        _display(pd.DataFrame([{'model': MODEL_LABELS[r['model']], 'learning rate': r['chosen_learning_rate'],
-                                'best epoch': r['best_epoch'], 'val accuracy': round(r['val_accuracy'], 4),
+            print('Smoke mode: 2 batches per epoch into separate folders, only to check the code.')
+        records = train_baselines(self.config.models, baselines, self.storage, self.scratch, self.manifest,
+                                  workers=self.config.workers, smoke=smoke)
+        self.results = self.report = None
+        _display(pd.DataFrame([{'baseline': BASELINE_LABELS[r['baseline']], 'model': MODEL_LABELS[r['model']],
+                                'learning rate': r['chosen_learning_rate'], 'best epoch': r['best_epoch'],
+                                'val accuracy': round(r['val_accuracy'], 4),
                                 'test accuracy (6 classes)': round(r['test_accuracy'], 4),
                                 'minutes': round(sum(run['minutes'] for run in r['runs']), 1)}
-                               for r in records]).set_index('model'))
+                               for r in records]).set_index(['baseline', 'model']))
+        return records
 
     def run(self):
         """Section 5: run or resume every baseline x model x condition, then make the report."""
-        from .experiments import load, run
+        from .experiments import Results, run
         from .reporting import build_report
-        path = self.report_path or run(self.config, self.storage, self.scratch, self.manifest, self.prepared,
-                                       self.target)['results_path']
-        self.results = load(path)
+        if not self.report_only and self.prepared is None:
+            raise RuntimeError('Run Section 3 (Data check) before Section 5 (Run)')
+        self.results = self.report = None
+        path = self.report_path or run(self.config, self.storage, self.prepared, self.target)['results_path']
+        self.results = Results(path)
         self.report = build_report(self.results, self.prepared, self.config)
+        return self.results, self.report
+
+    def _require_report(self):
+        if self.results is None or self.report is None:
+            raise RuntimeError('Run Section 5 (Run) before displaying results')
 
     def _show(self, main, supplementary):
+        self._require_report()
         for item in main + (supplementary if self.show_details else []):
             title = f'**{item} · {self.report.title(item)}**'
             if item in self.report.figures:
@@ -190,6 +215,7 @@ class Run:
     def show_checks(self):
         """Section 8: classifier checks, labels used (T4) and where everything is saved."""
         import pandas as pd
+        self._require_report()
         groups = self.results.groups
         cs = ', '.join(f'{c:g}' for c in self.config.classifier_cs)
         print(f'C chosen at the edge of {{{cs}}}: {int(groups.c_at_edge.sum())} of {len(groups)} groups')

@@ -1,4 +1,4 @@
-"""Small, inspectable tables and figures for notebook data-processing stages."""
+"""Tables and figures shown by the notebook's data check (Section 3)."""
 from collections import Counter
 import numpy as np
 import pandas as pd
@@ -33,36 +33,36 @@ def usage_table(data):
 
 
 def inspect_batch(data, config):
-    indices = data.episodes['dev']['1'][0]['support']
-    dataset = Images(data.root, data.records, [(i, 0) for i in indices], 'none', config.seed)
+    """Load the first development episode's supports as the models will see them, and check their shape."""
+    shot = min(map(int, data.episodes['dev']))
+    indices = data.episodes['dev'][str(shot)][0]['support']
+    dataset = Images(data.root, data.records, [(i, 'none', 0) for i in indices], config.seed)
     images, labels = next(iter(DataLoader(dataset, batch_size=config.batch_size, shuffle=False, num_workers=0)))
-    repeated, _ = next(iter(DataLoader(dataset, batch_size=config.batch_size, shuffle=False, num_workers=0)))
     if tuple(images.shape[1:]) != (3, 224, 224) or not np.isfinite(images.numpy()).all():
         raise ValueError('Invalid model input shape or values')
-    if not np.array_equal(images.numpy(), repeated.numpy()):
-        raise ValueError('Deterministic development preprocessing changed between reads')
-    return {'batch_shape': list(images.shape), 'dtype': str(images.dtype),
-            'labels': labels.tolist(), 'finite': True, 'deterministic': True,
+    return {'batch_shape': list(images.shape), 'dtype': str(images.dtype), 'labels': labels.tolist(),
             'range_after_normalization': [float(images.min()), float(images.max())]}
 
 
 def data_figures(data, validated):
-    """Use development support images only; never pick examples using query scores."""
+    """Two figures: the novel-class pool sizes, and one development support image per class."""
     output = data.audit_dir
     with plt.rc_context(STYLE):
         fig, ax = plt.subplots(figsize=(7, 3), layout='constrained')
         frame = pd.DataFrame(validated.pools)
+        bottom = np.zeros(len(NOVEL_CLASSES))
         for pool, color in [('dev_pool', '#376D95'), ('test_pool', '#A7C5D9')]:
             values = frame[frame.pool == pool].set_index('class').loc[NOVEL_CLASSES, 'images']
-            bottom = np.zeros(4) if pool == 'dev_pool' else frame[frame.pool == 'dev_pool'].set_index('class').loc[NOVEL_CLASSES, 'images'].to_numpy()
             ax.bar(NOVEL_CLASSES, values, bottom=bottom, color=color, label=pool)
+            bottom += values.to_numpy()
         ax.set(ylabel='Original images', title='Fixed novel-class pools: development and final evaluation')
         ax.tick_params(axis='x', labelsize=8)
         ax.legend(frameon=False)
         save_figure(fig, output, 'novel_pools')
 
         fig, axes = plt.subplots(1, 4, figsize=(8, 2.5), layout='constrained')
-        indices = data.episodes['dev']['1'][0]['support']
+        shot = min(map(int, data.episodes['dev']))
+        indices = data.episodes['dev'][str(shot)][0]['support'][::shot]
         for ax, index in zip(axes, indices):
             row = data.records[index]
             with Image.open(data.root / row['path']) as image:

@@ -1,13 +1,11 @@
 """Backbones for the three baselines. One file per model; this module builds every baseline the same way.
 
-  untrained   random weights (fixed seed), no training
-  pretrained  the official ImageNet-1K weights
-  finetuned   ImageNet-1K weights, then trained on the six base classes (weights file from fine-tuning)
+  sat_trained  random initialization, then trained on the six base classes (weights file from training)
+  pretrained   the official ImageNet-1K weights
+  finetuned    ImageNet-1K weights, then trained on the six base classes (weights file from training)
 
-Every call builds a new model instance, so no model is ever shared between baselines.
-Each backbone returns embeddings: its classification head is removed or was never there.
+Every call builds a new model instance. Each backbone returns embeddings: its classification head is removed.
 """
-import hashlib
 import json
 from importlib import import_module
 from pathlib import Path
@@ -15,46 +13,62 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from ..config import BASE_CLASSES, BASELINES, MODEL_IDS, UNTRAINED_SEED
-
-MODELS = list(MODEL_IDS)
+from ..cache import digest_file
+from ..config import BASE_CLASSES, BASELINES, EMBEDDING_DIMENSIONS, MODEL_IDS, TRAINED_WEIGHTS_DIR
 
 
 def _module(name):
     if name not in MODEL_IDS:
-        raise ValueError(f'Unknown model {name!r}; choose from {", ".join(MODELS)}')
+        raise ValueError(f'Unknown model {name!r}; choose from {", ".join(MODEL_IDS)}')
     return import_module(f'{__name__}.{name}')
 
 
-EMBEDDING_DIMENSIONS = {name: _module(name).EMBEDDING_DIM for name in MODELS}
+def parameter_count(name):
+    """Parameters of the backbone architecture, without a head."""
+    return sum(parameter.numel() for parameter in _module(name).backbone(pretrained=False).parameters())
 
 
-def fine_tuning_network(name):
-    """The start of baseline 3: a fresh pretrained backbone + a new head for the six base classes.
+def training_network(name, baseline):
+    """Where a trained baseline starts: a backbone plus a new six-class head that starts at zero.
 
-    The head starts at zero, so every model starts at the same loss (ln 6) whatever its embedding size.
-    A random head would give DINO, whose embeddings are about 5x longer, large first gradients.
+    sat_trained starts from random weights (the caller seeds them); finetuned starts from ImageNet-1K.
+    The zero head gives every model the same starting loss (ln 6), whatever its embedding size.
     """
     head = nn.Linear(EMBEDDING_DIMENSIONS[name], len(BASE_CLASSES))
     nn.init.zeros_(head.weight)
     nn.init.zeros_(head.bias)
-    return nn.Sequential(_module(name).backbone(pretrained=True), head)
+    return nn.Sequential(_module(name).backbone(pretrained=baseline == 'finetuned'), head)
 
 
-def finetuned_files(name, weights_dir):
-    """Where fine-tuning saves a model: the weights and a JSON record (recipe, history, SHA256)."""
-    stem = Path(weights_dir) / f'{name}_finetuned'
+def training_start(name, baseline):
+    """What a trained baseline starts from; training saves it in the record and loading checks it."""
+    return MODEL_IDS[name] if baseline == 'finetuned' else 'random initialization'
+
+
+def trained_weights_dir(storage, baseline, smoke=False):
+    """<storage>/cache/weights/<baseline>/. Smoke runs use a subfolder and never touch the real weights."""
+    folder = Path(storage) / TRAINED_WEIGHTS_DIR / baseline
+    return folder / 'smoke' if smoke else folder
+
+
+def trained_files(name, baseline, weights_dir):
+    """The weights and the JSON record (recipe, history, SHA256) that training saves for one model."""
+    stem = Path(weights_dir) / f'{name}_{baseline}'
     return stem.with_suffix('.pt'), stem.with_suffix('.json')
 
 
-def _finetuned_record(name, weights_dir):
-    if weights_dir is None:
-        raise ValueError('The finetuned baseline needs weights_dir (where fine-tuning saved its weights)')
-    weights, record = finetuned_files(name, weights_dir)
+def _trained_record(name, baseline, weights_dir):
+    weights, record = trained_files(name, baseline, weights_dir)
     if not weights.is_file() or not record.is_file():
-        raise FileNotFoundError(f'No fine-tuned {name} in {Path(weights_dir)}: run fine-tuning first '
+        raise FileNotFoundError(f'No {baseline} {name} in {Path(weights_dir)}: run training (Section 4) first '
                                 f'(expected {weights.name} and {record.name})')
-    return weights, json.loads(record.read_text())
+    saved = json.loads(record.read_text(encoding='utf-8'))
+    # Each of the 12 backbones uses only weights trained for that model, baseline and start.
+    expected = {'model': name, 'baseline': baseline, 'start': training_start(name, baseline)}
+    found = {field: saved.get(field) for field in expected}
+    if found != expected:
+        raise ValueError(f'{record} was trained as {found}, not {expected}: run training (Section 4) again')
+    return weights, saved
 
 
 def build_backbone(name, baseline, weights_dir=None):
@@ -64,22 +78,16 @@ def build_backbone(name, baseline, weights_dir=None):
     module = _module(name)
     if baseline == 'pretrained':
         return module.backbone(pretrained=True)
-    if baseline == 'untrained':
-        # A fixed seed gives the same random weights every time, without touching the global random state.
-        with torch.random.fork_rng(devices=[]):
-            torch.manual_seed(UNTRAINED_SEED)
-            return module.backbone(pretrained=False)
-
-    weights, record = _finetuned_record(name, weights_dir)
-    digest = hashlib.sha256(weights.read_bytes()).hexdigest()
-    if digest != record['weights_sha256']:
+    weights, record = _trained_record(name, baseline, weights_dir)
+    if digest_file(weights) != record['weights_sha256']:
         raise ValueError(f'{weights} does not match the SHA256 in its record: wrong or partly copied file')
-    network = nn.Sequential(module.backbone(pretrained=False), nn.Linear(module.EMBEDDING_DIM, len(BASE_CLASSES)))
+    network = nn.Sequential(module.backbone(pretrained=False),
+                            nn.Linear(EMBEDDING_DIMENSIONS[name], len(BASE_CLASSES)))
     network.load_state_dict(torch.load(weights, map_location='cpu', weights_only=True))
     return network[0]  # Drop the six-class head; the backbone returns embeddings.
 
 
-def load_backbone(name, device, baseline='pretrained', weights_dir=None):
+def load_backbone(name, device, baseline, weights_dir=None):
     """A new frozen backbone in evaluation mode, ready to extract embeddings."""
     model = build_backbone(name, baseline, weights_dir)
     model.requires_grad_(False)
@@ -89,10 +97,8 @@ def load_backbone(name, device, baseline='pretrained', weights_dir=None):
 def backbone_identity(name, baseline, weights_dir=None):
     """Everything that decides a backbone's embeddings. Used to name caches and to label results."""
     identity = {'model': name, 'baseline': baseline, 'architecture': MODEL_IDS[name]}
-    if baseline == 'untrained':
-        identity['seed'] = UNTRAINED_SEED
-    elif baseline == 'pretrained':
+    if baseline == 'pretrained':
         identity['checkpoint'] = MODEL_IDS[name]
     else:
-        identity['weights_sha256'] = _finetuned_record(name, weights_dir)[1]['weights_sha256']
+        identity['weights_sha256'] = _trained_record(name, baseline, weights_dir)[1]['weights_sha256']
     return identity

@@ -31,11 +31,28 @@ class Condition:
 
 
 def sweep_views(method):
-    """View counts in the sweep. Flip stops at 2 and rotation at 3: they have no more distinct views."""
+    """Flip and rotation stop at their available operation counts, 2 and 3."""
     limit = DISTINCT_VIEWS.get(method)
     if limit is None:
         return list(SWEEP_VIEWS)
     return sorted({v for v in SWEEP_VIEWS if v <= limit} | {limit})
+
+
+def augmented(method, views):
+    """The original plus `views` views from one method. One view is track 3's condition for that method."""
+    if views == 1:
+        return Condition(method, '3', 1, ((method, 0),))
+    return Condition(f'{method}-{views}', 'sweep', 1, tuple((method, view) for view in range(views)))
+
+
+def repeat(rows):
+    """The control for a condition with `rows` rows per support image: the original, `rows` times.
+
+    repeat-2 and repeat-9 are the controls of tracks 3 and 2. The sweep reuses them, and a condition is part of
+    the result cache key, so each must be the same object whichever part of the plan adds it.
+    """
+    track = {2: '3', 9: '2'}.get(rows, 'sweep')
+    return Condition(f'repeat-{rows}', track, rows, control=True)
 
 
 def build_conditions(tracks, view_sweep, shots):
@@ -43,26 +60,22 @@ def build_conditions(tracks, view_sweep, shots):
     plan = {}
 
     def add(condition, condition_shots):
-        if condition.name in plan:
-            plan[condition.name] = (condition, sorted(set(plan[condition.name][1]) | set(condition_shots)))
-        else:
-            plan[condition.name] = (condition, sorted(condition_shots))
+        previous = plan.get(condition.name, (condition, []))[1]
+        plan[condition.name] = (condition, sorted(set(previous) | set(condition_shots)))
 
     add(Condition('none', '1', 1), shots)
     if 2 in tracks:
-        add(Condition('all', '2', 1, tuple((m, 0) for m in AUGMENTATION_METHODS)), shots)
-        add(Condition('repeat-9', '2', 9, control=True), shots)
+        add(Condition('all', '2', 1, tuple((method, 0) for method in AUGMENTATION_METHODS)), shots)
+        add(repeat(9), shots)
     if 3 in tracks:
         for method in AUGMENTATION_METHODS:
-            add(Condition(method, '3', 1, ((method, 0),)), shots)
-        add(Condition('repeat-2', '3', 2, control=True), shots)
+            add(augmented(method, 1), shots)
+        add(repeat(2), shots)
     if view_sweep and 1 in shots:
         for method in AUGMENTATION_METHODS:
             for views in sweep_views(method):
-                name = method if views == 1 else f'{method}-{views}'
-                add(Condition(name, '3' if views == 1 else 'sweep', 1, tuple((method, v) for v in range(views))), [1])
-                rows = views + 1
-                add(Condition(f'repeat-{rows}', {2: '3', 9: '2'}.get(rows, 'sweep'), rows, control=True), [1])
+                add(augmented(method, views), [1])
+                add(repeat(views + 1), [1])
     return list(plan.values())
 
 

@@ -13,7 +13,15 @@ from joblib import delayed
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LogisticRegression
 
+from ..config import TIE_TOLERANCE
+
 MAX_ITER = 5000
+
+
+def first_best(scores):
+    """Index of the first score within TIE_TOLERANCE of the best, so a tie keeps the earlier (smaller) value."""
+    scores = np.asarray(scores, dtype=float)
+    return int(np.flatnonzero(scores >= scores.max() - TIE_TOLERANCE)[0])
 
 
 def support_rows(original, views, labels, support, condition):
@@ -60,7 +68,7 @@ def evaluate_condition(parallel, original, views, labels, label_order, episodes,
 
     development = parallel(delayed(_development_episode)(*rows(ep), cs, seed) for ep in episodes['dev'][str(shot)])
     dev_accuracy = np.mean([accuracies for accuracies, _ in development], axis=0)
-    best = int(np.argmax(dev_accuracy))  # First maximum = smallest C among ties.
+    best = first_best(dev_accuracy)  # Smallest C among ties.
     test = parallel(delayed(_test_episode)(*rows(ep), cs[best], seed, label_order)
                     for ep in episodes['test'][str(shot)])
     return {

@@ -8,7 +8,7 @@
   results         per-episode metrics, summaries and paired comparisons
 """
 from .conditions import Condition, build_conditions
-from .results import Results, load
+from .results import Results
 from .runner import run
 
-__all__ = ['Condition', 'Results', 'build_conditions', 'load', 'run']
+__all__ = ['Condition', 'Results', 'build_conditions', 'run']

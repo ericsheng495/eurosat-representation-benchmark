@@ -1,11 +1,13 @@
 """Experiment presets and immutable dataset/checkpoint identities."""
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import dataclass, field
 import copy
 import math
 
-# Bump when cached embeddings or results must not be reused. Version 2: three baselines, DINO v1,
-# the new augmentation set and the wider C search.
-PIPELINE_VERSION = '2'
+# Bump when cached weights, embeddings or results must not be reused.
+PIPELINE_VERSION = '3'
+# Accuracies are means of fractions, so a true tie can differ in the last float digit.
+# Real differences between scores are far larger than this.
+TIE_TOLERANCE = 1e-9
 DATA_URL = ('https://huggingface.co/datasets/torchgeo/eurosat/resolve/'
             'c877bcd43f099cd0196738f714544e355477f3fd/EuroSAT.zip')
 DATA_MD5 = 'c8fa014336c82ac7804f0398fcb19387'
@@ -14,7 +16,7 @@ DINO_REVISION = '7c446df5b9f45747937fb0d72314eb9f7b66930a'
 CLASSES = ['AnnualCrop', 'Forest', 'HerbaceousVegetation', 'Highway', 'Industrial',
            'Pasture', 'PermanentCrop', 'Residential', 'River', 'SeaLake']
 # Fixed class membership from the shared split manifest:
-# the six base classes are used for fine-tuning, the four novel classes for few-shot evaluation.
+# the six base classes train the sat-trained and fine-tuned baselines, the four novel classes are evaluated.
 BASE_CLASSES = ['AnnualCrop', 'Forest', 'Highway', 'Industrial', 'Residential', 'SeaLake']
 NOVEL_CLASSES = ['HerbaceousVegetation', 'Pasture', 'PermanentCrop', 'River']
 # ImageNet-1K checkpoint of each model (the "pretrained" baseline, and the start of fine-tuning).
@@ -24,7 +26,7 @@ MODEL_IDS = {
     'vit_b_16': 'torchvision.ViT_B_16_Weights.IMAGENET1K_V1',
     'dino_vits16': 'facebookresearch/dino:' + DINO_REVISION + '/dino_vits16',
 }
-# How models are named and described in the notebook, figures and tables.
+EMBEDDING_DIMENSIONS = {'resnet18': 512, 'convnext_tiny': 768, 'vit_b_16': 768, 'dino_vits16': 384}
 MODEL_LABELS = {'resnet18': 'ResNet-18', 'convnext_tiny': 'ConvNeXt-Tiny', 'vit_b_16': 'ViT-B/16',
                 'dino_vits16': 'DINO ViT-S/16'}
 MODEL_ROLES = {'resnet18': 'Standard CNN', 'convnext_tiny': 'Modern CNN', 'vit_b_16': 'Supervised Transformer',
@@ -32,22 +34,18 @@ MODEL_ROLES = {'resnet18': 'Standard CNN', 'convnext_tiny': 'Modern CNN', 'vit_b
 MODEL_PRETRAINING = {'resnet18': 'ImageNet-1K, labels', 'convnext_tiny': 'ImageNet-1K, labels',
                      'vit_b_16': 'ImageNet-1K, labels', 'dino_vits16': 'ImageNet-1K, no labels'}
 # Where each backbone's weights come from. Order matters: figures and tables follow it.
-BASELINES = ['untrained', 'pretrained', 'finetuned']
-BASELINE_LABELS = {'untrained': 'Untrained', 'pretrained': 'Pretrained', 'finetuned': 'Fine-tuned'}
-UNTRAINED_SEED = 42
-# Fine-tuned weights live in shared storage (not in Git), under this folder.
-FINETUNED_WEIGHTS_DIR = 'cache/weights/finetuned'
+#   sat_trained  random initialization, then trained on the six base classes
+#   pretrained   ImageNet-1K weights, no satellite training
+#   finetuned    ImageNet-1K weights, then trained on the six base classes
+BASELINES = ['sat_trained', 'pretrained', 'finetuned']
+BASELINE_LABELS = {'sat_trained': 'Sat-trained', 'pretrained': 'Pretrained', 'finetuned': 'Fine-tuned'}
+TRAINED_BASELINES = ['sat_trained', 'finetuned']  # Trained on the base classes with the same recipe.
+TRAINED_WEIGHTS_DIR = 'cache/weights'
 # Classifier C candidates, chosen on development episodes. One per decade, 1e-3 to 1e6: on development
 # episodes, accuracy peaks near 1000 and falls on both sides well before these ends.
 CLASSIFIER_CS = [0.001, 0.01, 0.1, 1.0, 10.0, 100.0, 1000.0, 1e4, 1e5, 1e6]
 
-# ---------------------------------------------------------------------------
-# Augmentation: the single place that defines the 8 methods and how strong each one is.
-# Rules: support images only; no black edges; no duplicate views; every view differs
-# clearly from its original. Values act on the 224x224 image after resizing.
-# The notebook's Settings cell (Section 1) shows this table and can override any value.
-# 'none' (no augmentation) and 'repeat' (copies of the original) never alter pixels.
-# ---------------------------------------------------------------------------
+# Support-only augmentation, applied after resizing to 224x224. The notebook's Settings cell can override it.
 AUGMENTATION_DEFAULTS = {
     'flip': {},
     'rotation': {},
@@ -69,9 +67,9 @@ AUGMENTATION_NOTES = {
     'erasing': 'gray square (fill) with side ~ U(min, max) x 224 px',
     'cutout': 'black square (fill) with side ~ U(min, max) x 224 px',
 }
-# Methods with a fixed set of outputs. Views of one image never repeat, so these cap the view count.
+# Flip and rotation have a fixed number of operations, so their views stop there.
 DISTINCT_VIEWS = {'flip': 2, 'rotation': 3}
-# Views per support image in the view sweep (1-shot only). Flip and rotation stop at their distinct count.
+# Views per support image in the view sweep (1-shot only).
 SWEEP_VIEWS = [1, 2, 4, 8]
 # Allowed values: (low, high). The low end is excluded except for 'fill'.
 AUGMENTATION_LIMITS = {
@@ -88,6 +86,11 @@ def default_augmentation():
     return copy.deepcopy(AUGMENTATION_DEFAULTS)
 
 
+def is_number(value):
+    """A finite int or float (bool excluded)."""
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
 def validate_augmentation(settings):
     """Reject missing, misspelled or out-of-range augmentation values."""
     if set(settings) != set(AUGMENTATION_DEFAULTS):
@@ -97,10 +100,12 @@ def validate_augmentation(settings):
             raise ValueError(f'{policy}: expected parameters {sorted(AUGMENTATION_DEFAULTS[policy])}')
         for name, value in params.items():
             low, high = AUGMENTATION_LIMITS[name]
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            if not is_number(value):
                 raise ValueError(f'{policy}.{name} must be a number')
-            if not (low <= value if name == 'fill' else low < value) or value > high:
-                bracket = '[' if name == 'fill' else '('
+            includes_low = name == 'fill'
+            above_low = value >= low if includes_low else value > low
+            if not above_low or value > high:
+                bracket = '[' if includes_low else '('
                 raise ValueError(f'{policy}.{name}={value} is outside the allowed range {bracket}{low}, {high}]')
     for policy, low, high in RANGES:
         if settings[policy][low] > settings[policy][high]:
@@ -141,13 +146,15 @@ class Config:
 
     @classmethod
     def for_mode(cls, mode, **values):
-        return cls(mode=mode, trials=FULL_EPISODES if mode == 'full' else SMOKE_EPISODES, **values)
+        if mode not in {'smoke', 'full'}:
+            raise ValueError('MODE must be smoke or full')
+        values.setdefault('trials', FULL_EPISODES if mode == 'full' else SMOKE_EPISODES)
+        return cls(mode=mode, **values)
 
     @classmethod
     def from_dict(cls, values):
-        """Rebuild a saved configuration; settings that no longer exist are ignored."""
-        known = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in values.items() if k in known})
+        """Rebuild the configuration saved in a results.json."""
+        return cls(**values)
 
     def validate(self):
         if self.mode not in {'smoke', 'full'}:
@@ -155,15 +162,18 @@ class Config:
         checks = [('MODELS', self.models, list(MODEL_IDS)), ('BASELINES', self.baselines, BASELINES),
                   ('TRACKS', self.tracks, TRACKS), ('shots', self.shots, [1, 5, 10])]
         for name, chosen, allowed in checks:
-            if not chosen or set(chosen) - set(allowed) or len(chosen) != len(set(chosen)):
-                raise ValueError(f'{name} must be a non-empty list without repeats, from: {", ".join(map(str, allowed))}')
-        if min(self.trials, self.batch_size) < 1 or self.workers < 0:
-            raise ValueError('Episodes and batch size must be positive; workers must be 0 or more')
+            if (not chosen or any(type(value) is not type(allowed[0]) for value in chosen)
+                    or set(chosen) - set(allowed) or len(chosen) != len(set(chosen))):
+                raise ValueError(f'{name} must be a non-empty list without repeats, '
+                                 f'from: {", ".join(map(str, allowed))}')
+        for name, minimum in [('trials', 1), ('batch_size', 1), ('workers', 0), ('seed', 0)]:
+            value = getattr(self, name)
+            if type(value) is not int or value < minimum:
+                raise ValueError(f'{name} must be an integer of at least {minimum}')
+        if type(self.jobs) is not int or self.jobs == 0:
+            raise ValueError('jobs must be a nonzero integer')
+        if type(self.view_sweep) is not bool:
+            raise ValueError('view_sweep must be True or False')
         validate_augmentation(self.augmentation)
-        if not self.classifier_cs or min(self.classifier_cs) <= 0:
-            raise ValueError('Classifier C values must be positive')
-
-
-def config_dict(config):
-    """Serialize the configuration used in experiment/cache identities."""
-    return asdict(config)
+        if not self.classifier_cs or any(not is_number(value) or value <= 0 for value in self.classifier_cs):
+            raise ValueError('Classifier C values must be finite positive numbers')

@@ -1,18 +1,16 @@
 """The report tables T1-T5 (figure_n_table_sug.md). Each returns (table to read, numbers for CSV)."""
-import json
-
 import pandas as pd
 
-from ..config import AUGMENTATION_METHODS, BASELINE_LABELS, MODEL_LABELS, MODEL_PRETRAINING, MODEL_ROLES
-from ..models import EMBEDDING_DIMENSIONS, build_backbone, finetuned_files
-from .figures import MissingData, baselines_in, conditions_in, gains, models_in, shots_in
+from ..config import (AUGMENTATION_METHODS, BASELINE_LABELS, EMBEDDING_DIMENSIONS,
+                      MODEL_LABELS, MODEL_PRETRAINING, MODEL_ROLES, TIE_TOLERANCE, TRAINED_BASELINES)
+from .analysis import MissingData, baselines_in, conditions_in, gains, models_in, shots_in
 from .style import METHOD_LABELS
 
 
 def _interval(value, low, high, signed=False):
     form = '+.1f' if signed else '.1f'
     value, low, high = (round(v, 1) + 0.0 for v in (value, low, high))  # Avoid "-0.0".
-    return format(value, form) if low != low else f'{value:{form}} [{low:{form}}, {high:{form}}]'
+    return format(value, form) if pd.isna(low) else f'{value:{form}} [{low:{form}}, {high:{form}}]'
 
 
 def t1_main_results(results):
@@ -40,7 +38,7 @@ def t5_many_label_check(results):
     """Few labels against all development labels, and how many directions the embeddings use."""
     checks = results.meta.get('feature_checks')
     if not checks:
-        raise MissingData('needs a results file with the many-label check (rerun Section 5)')
+        raise MissingData('needs the many-label check')
     shot = max(shots_in(results))
     few = results.summary()
     few = few[(few.condition == 'none') & (few.shots == shot)].set_index(['baseline', 'model'])
@@ -52,51 +50,80 @@ def t5_many_label_check(results):
             if check is None:
                 continue
             r = few.loc[(baseline, model)] if (baseline, model) in few.index else None
+            dimensions, share = check['effective_dimensions'], check['top_variance_share']
+            scalars = {k: v for k, v in check.items() if k not in ('baseline', 'model') and not isinstance(v, list)}
             numbers.append({'baseline': baseline, 'model': model, 'shots': shot,
-                            'few_shot_accuracy': r['mean'] if r is not None else None,
-                            **{k: v for k, v in check.items() if k not in ('baseline', 'model') and not isinstance(v, list)}})
+                            'few_shot_accuracy': r['mean'] if r is not None else None, **scalars})
             rows.append({'Baseline': BASELINE_LABELS[baseline], 'Model': MODEL_LABELS[model],
-                         f'{shot}-shot accuracy (%)': _interval(r['mean'], r.ci_low, r.ci_high) if r is not None else '—',
+                         f'{shot}-shot accuracy (%)': (_interval(r['mean'], r.ci_low, r.ci_high)
+                                                       if r is not None else '—'),
                          f'All {train:,} development labels (%)': f'{check["probe_accuracy"] * 100:.1f}',
-                         'Effective dimensions': f'{check["effective_dimensions"]:.1f}',
-                         f'Variance in top {top} directions (%)': f'{check["top_variance_share"] * 100:.0f}'})
+                         'Effective dimensions': f'{dimensions:.1f}' if dimensions is not None else '—',
+                         f'Variance in top {top} directions (%)': f'{share * 100:.0f}' if share is not None else '—'})
     return pd.DataFrame(rows).set_index(['Baseline', 'Model']), pd.DataFrame(numbers)
 
 
-def t2_models(results, weights_dir):
-    """Model size, compute cost (embeddings, classifiers, GPU memory) and the fine-tuning outcome.
+def _training_columns(baseline, record):
+    """T2 numbers and display columns for one trained baseline; record is None when it did not run."""
+    label, record = BASELINE_LABELS[baseline], record or {}
+    rate, val, test = record.get('chosen_learning_rate'), record.get('val_accuracy'), record.get('test_accuracy')
+    minutes = sum(run['minutes'] for run in record.get('runs', [])) or None
+    edge = ' (edge)' if record.get('learning_rate_at_edge') else ''
+    numbers = {f'{baseline}_learning_rate': rate, f'{baseline}_learning_rate_at_edge': bool(edge),
+               f'{baseline}_val_accuracy': val, f'{baseline}_test_accuracy': test, f'{baseline}_minutes': minutes}
+    display = {f'{label} learning rate': f'{rate:g}{edge}' if record else '—',
+               f'{label} val / test, 6 classes (%)': f'{val * 100:.1f} / {test * 100:.1f}' if record else '—',
+               f'{label} training (min)': f'{minutes:.0f}' if minutes else '—'}
+    return numbers, display
 
-    Costs come from the pretrained backbone (or another baseline if it was not computed in this run).
+
+def t2_models(results):
+    """Model size, compute cost (embeddings, classifiers, GPU memory) and the base-class training outcome.
+
+    Uses only what results.json saved. Costs come from the pretrained backbone, or from another baseline
+    when pretrained has no embedding measurement.
     """
+    trained = [baseline for baseline in TRAINED_BASELINES if baseline in results.meta['config']['baselines']]
     rows, numbers = [], []
     for model in models_in(results):
-        costs = [c for c in results.meta.get('costs', []) if c['model'] == model]
-        timed = next((c for c in costs if c['baseline'] == 'pretrained'), costs[0] if costs else {})
-        parameters = next((c['parameters'] for c in costs if c.get('parameters')), None)
-        if parameters is None:
-            parameters = sum(p.numel() for p in build_backbone(model, 'untrained').parameters())
-        speed = timed['computed_images'] / timed['computed_seconds'] if timed.get('computed_seconds') else None
-        memory = timed.get('embedding_memory', {}).get('cuda_peak_allocated_bytes')
-        record_path = finetuned_files(model, weights_dir)[1]
-        record = json.loads(record_path.read_text()) if record_path.is_file() else {}
-        number = {'model': model, 'parameters_millions': parameters / 1e6, 'embedding_dim': EMBEDDING_DIMENSIONS[model],
+        costs = sorted((c for c in results.meta.get('costs', []) if c['model'] == model),
+                       key=lambda cost: cost['baseline'] != 'pretrained')
+        timed = next((cost for cost in costs if cost.get('embedding_reference')), costs[0] if costs else {})
+        measurement = timed.get('embedding_reference') or {}
+        info = results.meta.get('model_info', {}).get(model, {})
+        parameters = info.get('parameters') or next((cost['parameters'] for cost in costs if cost.get('parameters')),
+                                                    None)
+        speed = (measurement['computed_images'] / measurement['computed_seconds']
+                 if measurement.get('computed_seconds') else None)
+        memory = (measurement.get('embedding_memory') or {}).get('cuda_peak_allocated_bytes')
+        source = timed.get('embedding_reference_source') if measurement else None
+        hardware = measurement.get('context', {}).get('hardware')
+        number = {'model': model, 'parameters_millions': parameters / 1e6 if parameters else None,
+                  'embedding_dim': info.get('embedding_dim', EMBEDDING_DIMENSIONS[model]),
+                  'embedding_measurement_source': source,
+                  'embedding_measured_images': measurement.get('computed_images'),
+                  'embedding_measurement_scope': measurement.get('scope'),
+                  'embedding_hardware': hardware,
+                  'classifier_scope': timed.get('classifier_scope'),
                   'images_per_second': speed, 'classifier_fits': timed.get('fits'),
                   'classifier_fit_seconds': timed.get('fit_seconds'),
-                  'peak_gpu_memory_gb': memory / 1e9 if memory else None,
-                  'finetune_learning_rate': record.get('chosen_learning_rate'),
-                  'finetune_val_accuracy': record.get('val_accuracy'), 'finetune_test_accuracy': record.get('test_accuracy'),
-                  'finetune_minutes': sum(run['minutes'] for run in record.get('runs', [])) or None}
+                  'peak_gpu_memory_gb': memory / 1e9 if memory else None}
+        row = {'Model': MODEL_LABELS[model], 'Type': MODEL_ROLES[model], 'Pretraining': MODEL_PRETRAINING[model],
+               'Params (M)': f'{number["parameters_millions"]:.1f}' if parameters else '—',
+               'Embedding': number['embedding_dim'],
+               'Embedding measurement': source or '—',
+               'Measured on': hardware or '—',
+               'Measured images': f'{measurement["computed_images"]:,}' if measurement else '—',
+               'Images / s': f'{speed:,.0f}' if speed else '—',
+               'Classifier fitting (s)': (f'{number["classifier_fit_seconds"]:,.0f}'
+                                          if number['classifier_fits'] else '—'),
+               'Peak GPU memory (GB)': f'{number["peak_gpu_memory_gb"]:.1f}' if memory else '—'}
+        for baseline in trained:
+            training_numbers, display = _training_columns(baseline, info.get('training', {}).get(baseline))
+            number.update(training_numbers)
+            row.update(display)
         numbers.append(number)
-        rows.append({'Model': MODEL_LABELS[model], 'Type': MODEL_ROLES[model], 'Pretraining': MODEL_PRETRAINING[model],
-                     'Params (M)': f'{number["parameters_millions"]:.1f}', 'Embedding': number['embedding_dim'],
-                     'Images / s': f'{speed:,.0f}' if speed else '—',
-                     'Classifier fitting (s)': (f'{number["classifier_fit_seconds"]:,.0f}'
-                                                if number['classifier_fits'] else '—'),
-                     'Peak GPU memory (GB)': f'{number["peak_gpu_memory_gb"]:.1f}' if memory else '—',
-                     'Fine-tuning learning rate': f'{record["chosen_learning_rate"]:g}' if record else '—',
-                     'Val accuracy, 6 classes (%)': f'{record["val_accuracy"] * 100:.1f}' if record else '—',
-                     'Test accuracy, 6 classes (%)': f'{record["test_accuracy"] * 100:.1f}' if record else '—',
-                     'Fine-tuning (min)': f'{number["finetune_minutes"]:.0f}' if number['finetune_minutes'] else '—'})
+        rows.append(row)
     return pd.DataFrame(rows).set_index('Model'), pd.DataFrame(numbers)
 
 
@@ -114,18 +141,25 @@ def t3_preferred_augmentation(results):
                 if (baseline, model, 'none', shot) not in dev.index:
                     continue
                 reference = dev[(baseline, model, 'none', shot)]
-                scores = {m: dev[(baseline, model, m, shot)] for m in methods if (baseline, model, m, shot) in dev.index}
-                best = max(scores, key=lambda m: (scores[m], -methods.index(m)))
-                chosen = best if scores[best] > reference else 'none'
+                scores = {method: dev[(baseline, model, method, shot)] for method in methods
+                          if (baseline, model, method, shot) in dev.index}
+                if not scores:
+                    continue
+                # A tie (within float noise) keeps the earlier method, and a method must beat 'none' by more.
+                top = max(scores.values())
+                best = next(method for method in scores if scores[method] >= top - TIE_TOLERANCE)
+                chosen = best if scores[best] > reference + TIE_TOLERANCE else 'none'
                 number = {'baseline': baseline, 'model': model, 'shots': shot, 'method': chosen,
                           'dev_gain': (scores[best] - reference) * 100 if chosen != 'none' else None}
                 row = {'Baseline': BASELINE_LABELS[baseline], 'Model': MODEL_LABELS[model], 'Shots': shot,
                        'Dev-selected method': METHOD_LABELS.get(chosen, 'none (no method beat no augmentation)')}
                 if chosen == 'none':
-                    row.update({'Dev gain (pp)': '—', 'Test gain (pp) [95% CI]': '—', 'Episodes with no gain': '—'})
+                    row.update({'Dev gain (pp)': '—', 'Test gain (pp) [95% CI]': '—',
+                                'Episodes with no gain': '—'})
                 else:
                     r = test.loc[(chosen, baseline, model, shot)]
-                    number.update(test_gain=r.difference, ci_low=r.ci_low, ci_high=r.ci_high, share_not_better=r.share_not_better)
+                    number.update(test_gain=r.difference, ci_low=r.ci_low, ci_high=r.ci_high,
+                                  share_not_better=r.share_not_better)
                     row.update({'Dev gain (pp)': f'{number["dev_gain"]:+.1f}',
                                 'Test gain (pp) [95% CI]': _interval(r.difference, r.ci_low, r.ci_high, signed=True),
                                 'Episodes with no gain': f'{r.share_not_better * 100:.0f}%'})
@@ -134,11 +168,11 @@ def t3_preferred_augmentation(results):
     return pd.DataFrame(rows).set_index(['Baseline', 'Model', 'Shots']), pd.DataFrame(numbers)
 
 
-def t4_labels_used(results, weights_dir):
+def t4_labels_used(results):
     """Labeled images by role. The shot budget fits each classifier; development labels only choose settings."""
     usage = results.meta.get('labels')
     if not usage:
-        raise MissingData('needs a results file that records label use (rerun Section 5)')
+        raise MissingData('needs the label counts')
     rows, numbers = [], []
     for k in [*map(str, shots_in(results)), 'all']:
         dev, test = usage['dev'][k], usage['test'][k]
@@ -148,13 +182,14 @@ def t4_labels_used(results, weights_dir):
                      'Choose settings': f'{dev["distinct_images"]:,} development images, {dev["episodes"]} episodes',
                      'Score only': f'{test["distinct_query"]:,} test images, {test["episodes"]} episodes'})
         numbers += [{'shots': k, 'phase': phase, **usage[phase][k]} for phase in ['dev', 'test']]
-    record = next((json.loads(path.read_text()) for model in models_in(results)
-                   if 'finetuned' in baselines_in(results)
-                   and (path := finetuned_files(model, weights_dir)[1]).is_file()), None)
-    if record:
-        images = record['images']
-        rows.append({'Labels': 'Fine-tuning (6 other classes)', 'Train (per classifier)': f'{images["train"]:,} train images',
+    records = [record for info in results.meta.get('model_info', {}).values()
+               for record in info.get('training', {}).values()]
+    if records:
+        images = records[0]['images']  # Both trained baselines use the same base-class images.
+        trained = [BASELINE_LABELS[b] for b in TRAINED_BASELINES if any(r['baseline'] == b for r in records)]
+        rows.append({'Labels': f'Training on the 6 base classes ({", ".join(trained)})',
+                     'Train (per classifier)': f'{images["train"]:,} train images',
                      'Choose settings': f'{images["val"]:,} val images (learning rate, epoch)',
                      'Score only': f'{images["test"]:,} test images (a check)'})
-        numbers.append({'shots': 'fine-tuning', 'phase': 'base classes', **images})
+        numbers.append({'shots': 'base-class training', 'phase': 'base classes', **images})
     return pd.DataFrame(rows).set_index('Labels'), pd.DataFrame(numbers)

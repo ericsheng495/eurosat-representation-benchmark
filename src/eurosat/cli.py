@@ -1,6 +1,6 @@
 """Command line: the same steps as the notebook, for long runs outside Jupyter.
 
-  python -m eurosat finetune --models all          fine-tune for the fine-tuned baseline
+  python -m eurosat train --models all             train the sat-trained and fine-tuned baselines
   python -m eurosat run --mode full                 run or resume the benchmark
 """
 import argparse
@@ -22,23 +22,25 @@ def main(argv=None):
     experiment.add_argument('--manifest', type=Path)
     experiment.add_argument('--storage', type=Path, default=storage)
 
-    finetune = commands.add_parser('finetune', help='Fine-tune models on the six base classes (fine-tuned baseline)')
-    finetune.add_argument('--models', nargs='+', default=['all'])
-    finetune.add_argument('--manifest', type=Path)
-    finetune.add_argument('--storage', type=Path, default=storage)
-    finetune.add_argument('--workers', type=int, default=4, help='image-loading processes')
-    finetune.add_argument('--smoke', action='store_true', help='2 batches per epoch into a separate folder, to test the code')
-    finetune.add_argument('--overwrite', action='store_true', help='retrain even if weights already exist')
+    train = commands.add_parser('train', help='Train the sat-trained and fine-tuned baselines on the six base classes')
+    train.add_argument('--models', nargs='+', default=['all'])
+    train.add_argument('--baselines', nargs='+', default=['all'], help='sat_trained, finetuned or all')
+    train.add_argument('--manifest', type=Path)
+    train.add_argument('--storage', type=Path, default=storage)
+    train.add_argument('--workers', type=int, default=4, help='image-loading processes')
+    train.add_argument('--smoke', action='store_true', help='2 batches per epoch, saved separately')
+    train.add_argument('--overwrite', action='store_true', help='retrain even if weights already exist')
     args = parser.parse_args(argv)
 
-    from .config import BASELINES, MODEL_IDS, Config
+    from .config import BASELINES, MODEL_IDS, TRAINED_BASELINES, Config
     models = list(MODEL_IDS) if args.models == ['all'] else args.models
     manifest = args.manifest or args.storage / 'splits_manifest.json'
     scratch = args.storage / 'data/extracted'
-    if args.command == 'finetune':
-        from .training import fine_tune
-        return fine_tune(models, args.storage, scratch, manifest, workers=args.workers, smoke=args.smoke,
-                         overwrite=args.overwrite)
+    if args.command == 'train':
+        from .training import train_baselines
+        baselines = list(TRAINED_BASELINES) if args.baselines == ['all'] else args.baselines
+        return train_baselines(models, baselines, args.storage, scratch, manifest, workers=args.workers,
+                               smoke=args.smoke, overwrite=args.overwrite)
 
     from .experiments import run
     from .preprocessing.manifest import prepare_manifest_data
@@ -46,4 +48,4 @@ def main(argv=None):
     config = Config.for_mode(args.mode, models=models, baselines=baselines, tracks=args.tracks,
                              view_sweep=not args.no_view_sweep)
     prepared = prepare_manifest_data(args.storage, scratch, config, manifest)
-    return run(config, args.storage, scratch, manifest, prepared, target='local')
+    return run(config, args.storage, prepared, target='local')

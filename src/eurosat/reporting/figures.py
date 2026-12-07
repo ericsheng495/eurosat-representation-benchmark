@@ -4,57 +4,35 @@ Each function saves one figure (PNG + PDF) and returns the PNG path. If the run 
 figure needs (for example track 2 did not run), it raises MissingData with the reason.
 """
 import numpy as np
-import pandas as pd
 import matplotlib.pyplot as plt
 from matplotlib.colors import Normalize, TwoSlopeNorm
 from matplotlib.lines import Line2D
 from matplotlib.transforms import blended_transform_factory
 
-from ..cache import key
-from ..config import AUGMENTATION_METHODS, BASELINE_LABELS, BASELINES, MODEL_IDS, MODEL_LABELS
-from ..experiments.conditions import sweep_views
+from ..config import AUGMENTATION_METHODS, BASELINE_LABELS, MODEL_LABELS
+from ..experiments.conditions import augmented, sweep_views
+from .analysis import MissingData, baselines_in, conditions_in, episodes_in, gains, models_in, shots_in
 from .style import (AXIS, INK, INK2, METHOD_COLORS, METHOD_LABELS, MODEL_COLORS, MODEL_SHORT, MUTED, REPEAT_COLOR,
                     STYLE, clean, colorbar, colormaps, header, heat, panel_title, save_figure, signed)
 
 GAIN_ROWS = ['all', 'repeat-9', *AUGMENTATION_METHODS, 'repeat-2']
 ROW_LABELS = {'all': 'All augmentations (track 2)', 'repeat-9': 'repeat ×9 (control)',
               'repeat-2': 'repeat ×2 (control)', **METHOD_LABELS}
+# F11 panels: (left, right, title). Sat-trained and Fine-tuned differ only in ImageNet pretraining;
+# Pretrained and Fine-tuned differ only in satellite training.
+BASELINE_PAIRS = [('finetuned', 'sat_trained', 'Fine-tuned − Sat-trained\neffect of ImageNet pretraining'),
+                  ('finetuned', 'pretrained', 'Fine-tuned − Pretrained\neffect of satellite training'),
+                  ('pretrained', 'sat_trained', 'Pretrained − Sat-trained\nImageNet only vs satellite only')]
+SHORT_CLASSES = {'HerbaceousVegetation': 'Herb.', 'PermanentCrop': 'Perm.'}
 
 
-class MissingData(Exception):
-    """The run does not contain what this figure needs."""
+def baseline_pairs(baselines):
+    """The F11 comparisons whose two baselines both ran."""
+    return [pair for pair in BASELINE_PAIRS if {pair[0], pair[1]} <= set(baselines)]
 
 
-def baselines_in(results):
-    present = set(results.groups['baseline'].astype(str))
-    return [b for b in BASELINES if b in present]
-
-
-def models_in(results):
-    present = set(results.groups['model'].astype(str))
-    return [m for m in MODEL_IDS if m in present]
-
-
-def shots_in(results):
-    return sorted(set(results.groups['shots']))
-
-
-def conditions_in(results):
-    return set(results.groups['condition'])
-
-
-def episodes_in(results):
-    return int(results.groups['episodes'].max())
-
-
-def gains(results, conditions, metric='accuracy'):
-    """Paired gain over no augmentation (pp) per condition, baseline, model and shot."""
-    frames = []
-    for condition in conditions:
-        frame = results.paired({'condition': condition}, {'condition': 'none'}, metric)
-        frame.insert(0, 'condition', condition)
-        frames.append(frame)
-    return pd.concat(frames) if frames else pd.DataFrame()
+def _short(name):
+    return SHORT_CLASSES.get(name, name)
 
 
 def _error(frame, value='difference'):
@@ -83,23 +61,31 @@ def _forest(ax, groups, value_labels=False):
     side = blended_transform_factory(ax.transAxes, ax.transData)
     y, ticks, labels, heads = 0, [], [], []
     for title, rows in groups:
-        heads.append(len(ticks)); ticks.append(y); labels.append(title); y += 1
+        heads.append(len(ticks))
+        ticks.append(y)
+        labels.append(title)
+        y += 1
         for label, row, color in rows:
             if row is not None and len(row):
                 ax.errorbar(row.difference, [y], xerr=_error(row), fmt='o', color=color, ecolor=INK2,
                             elinewidth=2, ms=5.5, mec='white', mew=1.2, capsize=0)
                 if value_labels:
                     r = row.iloc[0]
-                    text = signed(r.difference) + ('' if r.ci_low != r.ci_low else f'  [{signed(r.ci_low)}, {signed(r.ci_high)}]')
+                    text = signed(r.difference)
+                    if not np.isnan(r.ci_low):
+                        text += f'  [{signed(r.ci_low)}, {signed(r.ci_high)}]'
                     ax.text(1.03, y, text, transform=side, fontsize=7, color=INK2, va='center')
-            ticks.append(y); labels.append(label); y += 1
+            ticks.append(y)
+            labels.append(label)
+            y += 1
         y += .45
     ax.axvline(0, color=MUTED, lw=1.2)
     ax.set(yticks=ticks, ylim=(y - .55, -.7), xlabel='Paired accuracy difference (pp)')
     ax.set_yticklabels(labels)
     for i, label in enumerate(ax.get_yticklabels()):
         if i in heads:
-            label.set_fontweight('bold'); label.set_color(INK)
+            label.set_fontweight('bold')
+            label.set_color(INK)
     clean(ax, 'x')
     ax.spines['left'].set_visible(False)
 
@@ -132,25 +118,27 @@ def augmentation_text(method, settings):
 
 def f1_augmented_views(prepared, config, output):
     """One development support image per class, the original and the view from each method used in the run."""
+    from ..preprocessing.images import view_seed
     from ..preprocessing.transforms import IMAGENET_MEAN, IMAGENET_STD, image_tensor
     if prepared is None:
         raise MissingData('needs the images: run the data check (Section 3) instead of report-only mode')
-    supports = prepared.episodes['dev']['1'][0]['support']
+    shot = min(map(int, prepared.episodes['dev']))
+    supports = prepared.episodes['dev'][str(shot)][0]['support'][::shot]  # Supports are grouped by class.
     mean, std = np.array(IMAGENET_MEAN)[:, None, None], np.array(IMAGENET_STD)[:, None, None]
     columns = ['none', *AUGMENTATION_METHODS]
     with plt.rc_context(STYLE):
-        figure, axes = plt.subplots(len(supports), len(columns), figsize=(1.25 * len(columns) + .6, 1.3 * len(supports) + .6),
-                                    layout='constrained', squeeze=False)
+        figure, axes = plt.subplots(len(supports), len(columns), layout='constrained', squeeze=False,
+                                    figsize=(1.25 * len(columns) + .6, 1.3 * len(supports) + .6))
         for r, index in enumerate(supports):
             record = prepared.records[index]
             for c, method in enumerate(columns):
-                # The same seed as the experiment, so these are exactly the views the classifiers saw.
-                seed = int(key([config.seed, record['pixels_sha256'], method])[:15], 16)
-                tensor = image_tensor(prepared.root / record['path'], method, seed,
+                # view_seed is what the experiment uses, so these are the views the classifiers saw.
+                tensor = image_tensor(prepared.root / record['path'], method, view_seed(config.seed, record, method),
                                       config.augmentation.get(method), 0).numpy() * std + mean
                 ax = axes[r, c]
                 ax.imshow(np.clip(tensor.transpose(1, 2, 0), 0, 1))
-                ax.set_xticks([]); ax.set_yticks([])
+                ax.set_xticks([])
+                ax.set_yticks([])
                 for spine in ax.spines.values():
                     spine.set_visible(False)
                 if r == 0:
@@ -158,7 +146,8 @@ def f1_augmented_views(prepared, config, output):
                     note = '64 → 224 px' if method == 'none' else augmentation_text(method, config.augmentation)
                     ax.set_title(f'{title}\n{note}', fontsize=7, fontweight='bold')
                 if c == 0:
-                    ax.set_ylabel(record['path'].split('/')[0].replace('Vegetation', '\nVegetation').replace('Crop', '\nCrop'),
+                    name = record['path'].split('/')[0]
+                    ax.set_ylabel(name.replace('Vegetation', '\nVegetation').replace('Crop', '\nCrop'),
                                   fontsize=7.5, color=INK2)
         header(figure, 'F1 · Augmented support views',
                'Development support images (episode 0, one per class); exactly the views used by the classifiers')
@@ -176,7 +165,8 @@ def f2_fewshot_curves(results, output):
                 rows = none[(none.baseline == baseline) & (none.model == model)].sort_values('shots')
                 if rows.ci_low.notna().all():
                     ax.fill_between(rows.shots, rows.ci_low, rows.ci_high, color=MODEL_COLORS[model], alpha=.13, lw=0)
-                ax.plot(rows.shots, rows['mean'], color=MODEL_COLORS[model], lw=2, marker='o', ms=6, mec='white', mew=1.3)
+                ax.plot(rows.shots, rows['mean'], color=MODEL_COLORS[model], lw=2, marker='o', ms=6, mec='white',
+                        mew=1.3)
             ax.axhline(25, color=MUTED, lw=1)
             ax.text(max(shots), 26.3, 'Chance (25%)', fontsize=7.5, color=MUTED, ha='right')
             ax.set(xticks=shots, ylim=(0, 100), xlabel='Labeled images per class (shots)')
@@ -216,13 +206,17 @@ def f4_class_recall(results, output):
     none = results.episodes[results.episodes.condition == 'none']
     means = none.groupby(['baseline', 'model', 'shots'], observed=True)[columns].mean() * 100
     models, shots, baselines = models_in(results), shots_in(results), baselines_in(results)
-    short = [name.replace('HerbaceousVegetation', 'Herb.').replace('PermanentCrop', 'Perm.') for name in results.classes]
+    short = [_short(name) for name in results.classes]
     with plt.rc_context(STYLE):
-        figure, axes = plt.subplots(len(baselines), 1, figsize=(1.6 + .55 * len(shots) * len(columns), .9 + .5 * len(models) * len(baselines)),
-                                    layout='constrained', squeeze=False)
+        figure, axes = plt.subplots(len(baselines), 1, layout='constrained', squeeze=False,
+                                    figsize=(1.6 + .55 * len(shots) * len(columns),
+                                             .9 + .5 * len(models) * len(baselines)))
         for ax, baseline in zip(axes[:, 0], baselines):
-            values = np.array([[means.loc[(baseline, model, shot), col] if (baseline, model, shot) in means.index else np.nan
-                                for shot in shots for col in columns] for model in models])
+            values = np.full((len(models), len(shots) * len(columns)), np.nan)
+            for m, model in enumerate(models):
+                for s, shot in enumerate(shots):
+                    if (baseline, model, shot) in means.index:
+                        values[m, s * len(columns):(s + 1) * len(columns)] = means.loc[(baseline, model, shot)]
             image = heat(ax, values, sequential, Normalize(20, 100), lambda v: f'{v:.0f}', lambda v: v > 72, size=7)
             for x in np.arange(1, len(shots)) * len(columns) - .5:
                 ax.axvline(x, color='white', lw=4)
@@ -243,10 +237,10 @@ def f5_confusion(results, output):
     sequential, _ = colormaps()
     shot = max(shots_in(results))
     models, baselines = models_in(results), baselines_in(results)
-    short = [name.replace('HerbaceousVegetation', 'Herb.').replace('PermanentCrop', 'Perm.') for name in results.classes]
+    short = [_short(name) for name in results.classes]
     with plt.rc_context(STYLE):
-        figure, axes = plt.subplots(len(models), len(baselines), figsize=(1.9 * len(baselines) + 1.6, 1.9 * len(models) + .6),
-                                    layout='constrained', squeeze=False)
+        figure, axes = plt.subplots(len(models), len(baselines), layout='constrained', squeeze=False,
+                                    figsize=(1.9 * len(baselines) + 1.6, 1.9 * len(models) + .6))
         for r, model in enumerate(models):
             for c, baseline in enumerate(baselines):
                 ax = axes[r, c]
@@ -256,7 +250,8 @@ def f5_confusion(results, output):
                     continue
                 total = counts.sum(0).astype(float)
                 matrix = total / np.maximum(total.sum(1, keepdims=True), 1) * 100
-                image = heat(ax, matrix, sequential, Normalize(0, 100), lambda v: f'{v:.0f}', lambda v: v > 55, size=6.5)
+                image = heat(ax, matrix, sequential, Normalize(0, 100), lambda v: f'{v:.0f}', lambda v: v > 55,
+                             size=6.5)
                 ax.set(xticks=range(len(short)), yticks=range(len(short)))
                 ax.set_xticklabels(short if r == len(models) - 1 else [], fontsize=6.5, rotation=30, ha='right',
                                    rotation_mode='anchor')
@@ -267,28 +262,30 @@ def f5_confusion(results, output):
                     ax.set_ylabel(MODEL_LABELS[model], fontsize=8.5, fontweight='bold', color=INK)
         colorbar(figure, image, axes, 'Share of the true class (%)')
         header(figure, f'F5 · Confusion matrices at {shot} shots',
-               'No augmentation · rows = true class, columns = predicted · rows sum to 100% · summed over test episodes')
+               'No augmentation · rows = true class, columns = predicted · rows sum to 100% · '
+               'summed over test episodes')
         return save_figure(figure, output, 'F5_confusion')
 
 
 def f11_baseline_effects(results, output):
-    pairs = [(left, right, title) for left, right, title in
-             [('pretrained', 'untrained', 'Pretrained − Untrained   (value of ImageNet pretraining)'),
-              ('finetuned', 'pretrained', 'Fine-tuned − Pretrained   (value of fine-tuning)')]
-             if {left, right} <= set(baselines_in(results))]
+    pairs = baseline_pairs(baselines_in(results))
     if not pairs:
-        raise MissingData('needs two baselines: untrained + pretrained, or pretrained + finetuned')
+        raise MissingData('needs at least two baselines')
     models, shots = models_in(results), shots_in(results)
     with plt.rc_context(STYLE):
         figure, axes = _panels(len(pairs), width=4.6, height=1.2 + .3 * len(models) * (len(shots) + 1.4), sharey=False)
         for ax, (left, right, title) in zip(axes, pairs):
             frame = results.paired({'baseline': left, 'condition': 'none'}, {'baseline': right, 'condition': 'none'})
-            _forest(ax, [(MODEL_LABELS[model], [(f'{shot}-shot', frame[(frame.model == model) & (frame.shots == shot)],
-                                                 MODEL_COLORS[model]) for shot in shots]) for model in models],
-                    value_labels=True)
+            groups = []
+            for model in models:
+                rows = [(f'{shot}-shot', frame[(frame.model == model) & (frame.shots == shot)], MODEL_COLORS[model])
+                        for shot in shots]
+                groups.append((MODEL_LABELS[model], rows))
+            _forest(ax, groups, value_labels=True)
             panel_title(ax, title)
         header(figure, 'F11 · Baseline effects',
-               'What each training stage adds · same test episodes · bar = 95% CI · the panels have different scales')
+               'What ImageNet pretraining and satellite training add · same test episodes · bar = 95% CI · '
+               'the panels have different scales')
         return save_figure(figure, output, 'F11_baseline_effects')
 
 
@@ -301,18 +298,20 @@ def f6_augmentation_gains(results, output):
     models, shots, baselines = models_in(results), shots_in(results), baselines_in(results)
     limit = max(3, np.ceil(np.nanpercentile(np.abs(frame.difference), 95)))
     with plt.rc_context(STYLE):
-        figure, axes = _panels(len(baselines), width=.36 * len(models) * len(shots) + .4, height=.33 * len(rows) + 1.5)
+        figure, axes = _panels(len(baselines), width=max(3.2, .36 * len(models) * len(shots) + .4),
+                               height=max(2.8, .33 * len(rows) + 1.5))
         for ax, baseline in zip(axes, baselines):
             values = np.full((len(rows), len(models) * len(shots)), np.nan)
             bold = np.zeros_like(values, dtype=bool)
             for _, row in frame[frame.baseline == baseline].iterrows():
                 r, c = rows.index(row.condition), models.index(str(row.model)) * len(shots) + shots.index(row.shots)
                 values[r, c] = row.difference
-                bold[r, c] = row.ci_low == row.ci_low and (row.ci_low > 0 or row.ci_high < 0)
+                bold[r, c] = np.isfinite(row.ci_low) and (row.ci_low > 0 or row.ci_high < 0)
             image = heat(ax, values, diverging, TwoSlopeNorm(vmin=-limit, vcenter=0, vmax=limit), signed,
                          lambda v: abs(v) > .62 * limit, bold=bold, size=6.3)
             for x in np.arange(1, len(models)) * len(shots) - .5:
                 ax.axvline(x, color='white', lw=3.5)
+            # White lines separate three blocks: track 2 (all, repeat-9), the eight methods, and repeat-2.
             for r, condition in enumerate(rows[:-1]):
                 if condition.startswith('repeat') or rows[r + 1] == 'repeat-2':
                     ax.axhline(r + .5, color='white', lw=3)
@@ -325,7 +324,8 @@ def f6_augmentation_gains(results, output):
             panel_title(ax, BASELINE_LABELS[baseline], pad=20)
         colorbar(figure, image, axes, 'Paired gain (pp)')
         header(figure, 'F6 · Augmentation gain over no augmentation',
-               'Paired on the same test episodes · bold = 95% CI excludes 0 · repeat rows: as many rows, no new pixels')
+               'Paired on the same test episodes · bold = 95% CI excludes 0 · '
+               'repeat rows: as many rows, no new pixels')
         return save_figure(figure, output, 'F6_augmentation_gains')
 
 
@@ -340,7 +340,8 @@ def f7_all_gain_by_shot(results, output):
             for i, model in enumerate(models):
                 rows = frame[(frame.baseline == baseline) & (frame.model == model)].sort_values('shots')
                 x = rows.shots.to_numpy(dtype=float) + (i - (len(models) - 1) / 2) * .16
-                ax.errorbar(x, rows.difference, yerr=_error(rows), fmt='none', ecolor=MODEL_COLORS[model], elinewidth=1.5, alpha=.55)
+                ax.errorbar(x, rows.difference, yerr=_error(rows), fmt='none', ecolor=MODEL_COLORS[model],
+                            elinewidth=1.5, alpha=.55)
                 ax.plot(x, rows.difference, color=MODEL_COLORS[model], lw=2, marker='o', ms=6, mec='white', mew=1.2)
             ax.axhline(0, color=MUTED, lw=1)
             ax.set(xticks=shots, xlabel='Labeled images per class (shots)')
@@ -365,9 +366,8 @@ def f8_label_gap(results, output):
         figure, axes = _panels(len(baselines_in(results)), width=3.6, height=.55 * len(models) + 1.6)
         for ax, baseline in zip(axes, baselines_in(results)):
             for m, model in enumerate(models):
-                point = lambda condition, shot: summary.get((baseline, model, condition, shot), np.nan)
-                one, five, aug = point('none', 1), point('none', 5), point('all', 1)
-                last = point('none', max(shots))
+                points = [('none', 1), ('none', 5), ('all', 1), ('none', max(shots))]
+                one, five, aug, last = [summary.get((baseline, model, *point), np.nan) for point in points]
                 ax.plot([one, last], [m, m], color=AXIS, lw=2, zorder=1)
                 ax.plot([one, aug], [m, m], color=MODEL_COLORS[model], lw=5, solid_capstyle='round', zorder=2)
                 ax.scatter(one, m, s=55, facecolor='white', edgecolor=INK2, lw=1.8, zorder=3)
@@ -376,7 +376,7 @@ def f8_label_gap(results, output):
                 if max(shots) > 5:
                     ax.scatter(last, m, s=55, marker='s', color=INK, edgecolor='white', lw=1.2, zorder=3)
                 gap = five - one
-                if gap == gap and abs(gap) > 1e-9:
+                if np.isfinite(gap) and abs(gap) > 1e-9:
                     ax.annotate(f'{(aug - one) / gap * 100:.0f}% closed', (max(last, five, aug), m), xytext=(8, 0),
                                 textcoords='offset points', fontsize=7.5, color=INK2, va='center')
             ax.set(yticks=range(len(models)), ylim=(len(models) - .4, -.6), xlabel='Test accuracy (%)')
@@ -397,27 +397,31 @@ def f8_label_gap(results, output):
 
 def f9_views(results, output):
     names = conditions_in(results)
-    sweeps = {m: [(v, m if v == 1 else f'{m}-{v}') for v in sweep_views(m)] for m in AUGMENTATION_METHODS}
-    sweeps = {m: [(v, n) for v, n in items if n in names] for m, items in sweeps.items()}
-    sweeps = {m: items for m, items in sweeps.items() if len(items) > 1}
+    sweeps = {}  # method -> [(views, condition name)] for the view counts that ran
+    for method in AUGMENTATION_METHODS:
+        items = [(views, augmented(method, views).name) for views in sweep_views(method)]
+        items = [(views, name) for views, name in items if name in names]
+        if len(items) > 1:
+            sweeps[method] = items
     if not sweeps or 1 not in shots_in(results):
         raise MissingData('needs the view sweep (VIEW_SWEEP = True)')
-    repeats = sorted(int(n.split('-')[1]) for n in names if n.startswith('repeat-'))
-    needed = sorted({n for items in sweeps.values() for _, n in items} | {f'repeat-{r}' for r in repeats})
+    controls = results.groups[results.groups.control.astype(bool)]
+    # A control with n rows matches n - 1 augmented views per support image.
+    repeats = sorted({(int(rows) - 1, name) for rows, name in zip(controls['rows'], controls['condition'])})
+    needed = sorted({name for items in sweeps.values() for _, name in items} | {name for _, name in repeats})
     frame = gains(results, needed)
     frame = frame[frame.shots == 1].groupby(['baseline', 'condition'], observed=True)['difference'].mean()
+    lines = [(METHOD_COLORS[method], items) for method, items in sweeps.items()] + [(REPEAT_COLOR, repeats)]
     with plt.rc_context(STYLE):
         figure, axes = _panels(len(baselines_in(results)))
         for ax, baseline in zip(axes, baselines_in(results)):
-            for method, items in sweeps.items():
-                xs = [v for v, n in items if (baseline, n) in frame.index]
-                ys = [frame[(baseline, n)] for v, n in items if (baseline, n) in frame.index]
-                ax.plot(xs, ys, color=METHOD_COLORS[method], lw=2, marker='o', ms=5, mec='white', mew=1.1)
-            xs = [r - 1 for r in repeats if (baseline, f'repeat-{r}') in frame.index]
-            ax.plot(xs, [frame[(baseline, f'repeat-{x + 1}')] for x in xs], color=REPEAT_COLOR, lw=2, marker='o', ms=5,
-                    mec='white', mew=1.1)
+            for color, items in lines:
+                present = [(views, name) for views, name in items if (baseline, name) in frame.index]
+                ax.plot([views for views, _ in present], [frame[(baseline, name)] for _, name in present],
+                        color=color, lw=2, marker='o', ms=5, mec='white', mew=1.1)
             ax.axhline(0, color=MUTED, lw=1)
-            ax.set(xticks=sorted({v for items in sweeps.values() for v, _ in items}), xlabel='Augmented views per support image')
+            ax.set(xticks=sorted({views for items in sweeps.values() for views, _ in items}),
+                   xlabel='Augmented views per support image')
             clean(ax, 'y')
             panel_title(ax, BASELINE_LABELS[baseline])
         axes[0].set_ylabel('1-shot gain over no augmentation (pp)')
@@ -425,7 +429,7 @@ def f9_views(results, output):
         handles.append(Line2D([], [], color=REPEAT_COLOR, lw=2, marker='o', ms=5, mec='white'))
         _legend_below(figure, handles, [METHOD_LABELS[m] for m in sweeps] + ['repeat (same rows, no new pixels)'], 5)
         header(figure, 'F9 · Effect of the number of augmented views',
-               '1-shot · mean of the models · flip stops at 2 views and rotation at 3 (no more distinct views)')
+               '1-shot · mean of the models · flip stops at 2 views and rotation at 3 (available operations)')
         return save_figure(figure, output, 'F9_views')
 
 
@@ -443,7 +447,7 @@ def f10_class_effects(results, output):
     short = [name.replace('HerbaceousVegetation', 'Herbaceous\nvegetation').replace('PermanentCrop', 'Permanent\ncrop')
              for name in results.classes]
     with plt.rc_context(STYLE):
-        figure, axes = _panels(len(baselines_in(results)), width=2.9, height=.33 * len(rows) + 1.5)
+        figure, axes = _panels(len(baselines_in(results)), width=2.9, height=max(2.8, .33 * len(rows) + 1.5))
         for ax, baseline in zip(axes, baselines_in(results)):
             values = np.array([[data[name].get((baseline, row), np.nan) for name in results.classes] for row in rows])
             image = heat(ax, values, diverging, TwoSlopeNorm(vmin=-limit, vcenter=0, vmax=limit), signed,

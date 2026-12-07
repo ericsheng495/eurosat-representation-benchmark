@@ -1,4 +1,4 @@
-"""Visible stages: source audit, full-manifest validation and fixed episode selection."""
+"""Data: the EuroSAT images, the shared split and episodes, and the model inputs."""
 from .data import load_source
 from .manifest import validate_manifest, select_episodes
 from .images import Images

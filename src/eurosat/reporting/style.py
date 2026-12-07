@@ -12,9 +12,10 @@ STYLE = {'font.family': 'DejaVu Sans', 'font.size': 9, 'axes.titlesize': 10, 'ax
          'text.color': INK, 'pdf.fonttype': 42, 'ps.fonttype': 42, 'figure.facecolor': 'white',
          'savefig.facecolor': 'white'}
 
-MODEL_SHORT = {'resnet18': 'ResNet-18', 'convnext_tiny': 'ConvNeXt-T', 'vit_b_16': 'ViT-B/16', 'dino_vits16': 'DINO-S/16'}
+MODEL_SHORT = {'resnet18': 'ResNet-18', 'convnext_tiny': 'ConvNeXt-T', 'vit_b_16': 'ViT-B/16',
+               'dino_vits16': 'DINO-S/16'}
 MODEL_COLORS = {'resnet18': '#2a78d6', 'convnext_tiny': '#eb6834', 'vit_b_16': '#1baf7a', 'dino_vits16': '#eda100'}
-METHOD_LABELS = {'flip': 'flip', 'rotation': 'rotation (90°)', 'scale_up': 'scale up',
+METHOD_LABELS = {'flip': 'flip', 'rotation': 'rotation (90/180/270°)', 'scale_up': 'scale up',
                  'brightness_contrast': 'brightness/contrast', 'noise': 'noise', 'blur': 'blur',
                  'erasing': 'erasing', 'cutout': 'cutout'}
 METHOD_COLORS = dict(zip(AUGMENTATION_METHODS, ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300',
@@ -68,7 +69,7 @@ def heat(ax, values, cmap, norm, text, white, bold=None, size=7):
     """Heatmap with a value printed in every cell (NaN cells stay blank)."""
     image = ax.imshow(np.ma.masked_invalid(values), cmap=cmap, norm=norm, aspect='auto')
     for (r, c), value in np.ndenumerate(values):
-        if value == value:
+        if np.isfinite(value):
             ax.text(c, r, text(value), ha='center', va='center', fontsize=size, color='white' if white(value) else INK,
                     fontweight='bold' if bold is not None and bold[r, c] else 'normal')
     ax.tick_params(length=0)
@@ -77,8 +78,8 @@ def heat(ax, values, cmap, norm, text, white, bold=None, size=7):
     return image
 
 
-def colorbar(figure, image, axes, label, ticks=None):
-    bar = figure.colorbar(image, ax=axes, shrink=.8, ticks=ticks)
+def colorbar(figure, image, axes, label):
+    bar = figure.colorbar(image, ax=axes, shrink=.8)
     bar.outline.set_visible(False)
     bar.ax.tick_params(length=0, labelsize=8)
     bar.set_label(label, fontsize=8.5)
